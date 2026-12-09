@@ -2,6 +2,16 @@
 
 All notable changes to Soplos Store are documented in this file.
 
+## [3.0.0-1] - 2026-12-09
+
+### Fixed
+
+- On virtual machines, Soplos Store now keeps WebKitGTK's DMA-BUF renderer active and forces shared-memory rendering instead of disabling DMA-BUF. This prevents blank or partially painted windows with WebKitGTK 2.54.
+
+### Changed
+
+- Updated the store description and screenshots and refreshed the application metadata.
+
 ## [3.0.0] - 2026-11-16
 
 First stable release: the program is no longer in beta.
