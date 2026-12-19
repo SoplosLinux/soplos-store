@@ -27,7 +27,10 @@ pub struct AptApp {
     pub icon: Option<String>,
     pub screenshots: Vec<String>,
     pub categories: Vec<String>,
-    pub keywords: Vec<String>,
+    /// Lowercase, accent-free text the search looks in: the app's name,
+    /// keywords and summary in every language the metadata has, so the
+    /// app is found whatever language it is searched in.
+    pub search_text: Vec<String>,
     pub version: String,
     /// Desktop file names without ".desktop", e.g. "thunderbird".
     pub desktop_ids: Vec<String>,
@@ -232,10 +235,7 @@ fn parse_components(content: &str, lang: &str, map: &mut HashMap<String, AptApp>
             icon: icon_url(&value, &media_base),
             screenshots: screenshot_urls(&value, &media_base),
             categories: strings(value.get("Categories")),
-            keywords: strings(value.get("Keywords").and_then(|k| k.get(lang).or_else(|| k.get("C"))))
-                .into_iter()
-                .map(|k| k.to_lowercase())
-                .collect(),
+            search_text: search_text(&value),
             version: value
                 .get("Releases")
                 .and_then(|r| r.as_sequence())
@@ -292,6 +292,72 @@ fn strings(value: Option<&Value>) -> Vec<String> {
         .and_then(|v| v.as_sequence())
         .map(|list| list.iter().filter_map(|v| v.as_str().map(String::from)).collect())
         .unwrap_or_default()
+}
+
+/// Lowercase without accents, so "calculadora" finds "Calculadora" and
+/// "camara" finds "Cámara".
+pub fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| c.to_lowercase())
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' => 'a',
+            'é' | 'è' | 'ê' | 'ë' | 'ē' => 'e',
+            'í' | 'ì' | 'î' | 'ï' | 'ī' => 'i',
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ō' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' | 'ū' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            _ => c,
+        })
+        .collect()
+}
+
+/// True when the words differ by at most one letter added, removed or
+/// changed.
+fn close(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (mut i, mut j, mut edits) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        edits += 1;
+        if edits > 1 {
+            return false;
+        }
+        match a.len().cmp(&b.len()) {
+            std::cmp::Ordering::Greater => i += 1,
+            std::cmp::Ordering::Less => j += 1,
+            _ => {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    edits + (a.len() - i) + (b.len() - j) <= 1
+}
+
+/// Name, keywords and summary in every language of the component.
+fn search_text(value: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for field in ["Name", "Summary"] {
+        if let Some(map) = value.get(field).and_then(|m| m.as_mapping()) {
+            out.extend(map.values().filter_map(|v| v.as_str()).map(fold));
+        }
+    }
+    if let Some(map) = value.get("Keywords").and_then(|m| m.as_mapping()) {
+        for list in map.values() {
+            out.extend(strings(Some(list)).iter().map(|k| fold(k)));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Text in the session language, falling back to the untranslated one.
@@ -476,20 +542,37 @@ fn listed_upgradable() -> Vec<(String, String, String)> {
 }
 
 pub fn search(query: &str) -> Vec<&'static AptApp> {
-    let q = query.to_lowercase();
+    let q = fold(query.trim());
+    let words: Vec<&str> = q.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
     let mut found: Vec<(u8, &AptApp)> = index()
         .values()
         .filter_map(|app| {
-            let name = app.name.to_lowercase();
-            let score = if name == q || app.package == q {
+            let name = fold(&app.name);
+            let package = app.package.to_lowercase();
+            // Names in every language, so the English name finds an app
+            // shown in Spanish and the other way round.
+            let in_names = |f: &dyn Fn(&str) -> bool| f(&name) || app.search_text.iter().any(|t| f(t));
+            let score = if name == q || package == q || app.search_text.iter().any(|t| *t == q) {
                 0
-            } else if name.starts_with(&q) {
+            } else if in_names(&|n| n.starts_with(&q)) {
                 1
-            } else if name.contains(&q) || app.package.contains(&q) {
+            } else if name.contains(&q) || package.contains(&q) || app.search_text.iter().any(|t| t.contains(&q)) {
                 2
-            } else if app.keywords.iter().any(|k| k.contains(&q)) {
+            } else if words.len() > 1
+                && words.iter().all(|w| {
+                    name.contains(w) || package.contains(w) || app.search_text.iter().any(|t| t.contains(w))
+                })
+            {
                 3
-            } else if app.summary.to_lowercase().contains(&q) {
+            } else if q.chars().count() >= 5
+                && std::iter::once(name.as_str())
+                    .chain(app.search_text.iter().map(|t| t.as_str()))
+                    .any(|t| t.split(|c: char| !c.is_alphanumeric()).any(|w| close(w, &q)))
+            {
+                // One letter off: "colision" finds "Collision".
                 4
             } else {
                 return None;
@@ -509,6 +592,14 @@ pub fn in_category(category: &str) -> Vec<&'static AptApp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_folds_accents_and_tolerates_a_typo() {
+        assert_eq!(fold("Colisión Cámara"), "colision camara");
+        assert!(close("collision", "colision"));
+        assert!(!close("collision", "colisiones"));
+        assert!(!close("vlc", "gimp"));
+    }
 
     // `apt-get -s -o APT::Solver=internal dist-upgrade` on a Debian testing
     // machine where libavcodec-extra needs its library replaced and

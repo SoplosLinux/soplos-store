@@ -59,23 +59,36 @@ pub struct EnvironmentInfo {
     session: String,
 }
 
-/// Desktop environment and display protocol for the sidebar footer,
-/// e.g. "Xfce" and "X11", named as the other Soplos 3.0 programs name them.
-#[tauri::command]
-fn get_environment_info() -> EnvironmentInfo {
-    let raw = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+/// Name of the desktop as its project writes it, from XDG_CURRENT_DESKTOP.
+fn desktop_name(raw: &str) -> String {
     let lower = raw.to_lowercase();
     // XDG_CURRENT_DESKTOP says "XFCE", "KDE" or "ubuntu:GNOME"; the footer
     // shows the name of the desktop as its project writes it.
-    let desktop = if lower.contains("xfce") {
+    if lower.contains("xfce") {
         "Xfce".to_string()
     } else if lower.contains("kde") || lower.contains("plasma") {
         "Plasma".to_string()
     } else if lower.contains("gnome") {
         "GNOME".to_string()
+    } else if lower.contains("sway") {
+        "Sway".to_string()
     } else {
-        raw.split(':').next().unwrap_or("").to_string()
-    };
+        // Any desktop a community edition brings says its own name, usually
+        // in lowercase: it is shown with a capital, with no list to keep up.
+        let name = raw.split(':').next().unwrap_or("");
+        let mut chars = name.chars();
+        match chars.next() {
+            Some(first) if name.chars().all(|c| !c.is_uppercase()) => first.to_uppercase().chain(chars).collect(),
+            _ => name.to_string(),
+        }
+    }
+}
+
+/// Desktop environment and display protocol for the sidebar footer,
+/// e.g. "Xfce" and "X11", named as the other Soplos 3.0 programs name them.
+#[tauri::command]
+fn get_environment_info() -> EnvironmentInfo {
+    let desktop = desktop_name(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
     let session = match std::env::var("XDG_SESSION_TYPE")
         .unwrap_or_default()
         .to_lowercase()
@@ -151,4 +164,20 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Soplos Store");
+}
+
+#[cfg(test)]
+mod desktop_name_tests {
+    use super::desktop_name;
+
+    #[test]
+    fn desktops_are_named_as_their_projects_write_them() {
+        assert_eq!(desktop_name("XFCE"), "Xfce");
+        assert_eq!(desktop_name("KDE"), "Plasma");
+        assert_eq!(desktop_name("ubuntu:GNOME"), "GNOME");
+        assert_eq!(desktop_name("sway"), "Sway");
+        assert_eq!(desktop_name("niri"), "Niri");
+        assert_eq!(desktop_name("Hyprland"), "Hyprland");
+        assert_eq!(desktop_name(""), "");
+    }
 }

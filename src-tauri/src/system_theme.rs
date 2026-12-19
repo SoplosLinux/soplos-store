@@ -78,6 +78,33 @@ fn gtk_theme_name() -> Option<String> {
     Some(name.trim().trim_matches('\'').to_string()).filter(|n| !n.is_empty())
 }
 
+/// `gtk-application-prefer-dark-theme` or, failing that, the name of
+/// `gtk-theme-name`, from the text of a GTK `settings.ini`.
+fn parse_gtk_settings(text: &str) -> Option<&'static str> {
+    let mut theme: Option<&str> = None;
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let value = value.trim();
+        match key.trim() {
+            "gtk-application-prefer-dark-theme" if matches!(value, "1" | "true") => return Some("dark"),
+            "gtk-theme-name" => theme = Some(value),
+            _ => {}
+        }
+    }
+    theme.filter(|n| !n.is_empty()).map(|n| if name_is_dark(n) { "dark" } else { "light" })
+}
+
+/// Desktops without settings daemon, such as Sway, keep the GTK theme in
+/// the settings file of GTK 3 or GTK 4 in the user's config folder.
+fn gtk_settings_file() -> Option<&'static str> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config")))?;
+    ["gtk-4.0", "gtk-3.0"].iter().find_map(|dir| {
+        std::fs::read_to_string(base.join(dir).join("settings.ini")).ok().and_then(|t| parse_gtk_settings(&t))
+    })
+}
+
 fn plasma() -> Option<&'static str> {
     for tool in ["kreadconfig6", "kreadconfig5"] {
         if !system::has_command(tool) {
@@ -109,7 +136,9 @@ pub fn detect() -> Option<&'static str> {
     if desktop.contains("kde") || desktop.contains("plasma") {
         return portal().or_else(plasma);
     }
-    portal().or_else(gnome).or_else(|| gtk_theme_name().map(|n| if name_is_dark(&n) { "dark" } else { "light" }))
+    // Sway and the other desktops with no settings daemon: the portal when
+    // there is one, then GNOME's settings, then the GTK settings file.
+    portal().or_else(gnome).or_else(gtk_settings_file).or_else(|| gtk_theme_name().map(|n| if name_is_dark(&n) { "dark" } else { "light" }))
 }
 
 /// The theme of the desktop, "dark" or "light"; None when it cannot be told.
@@ -128,6 +157,14 @@ mod tests {
         assert_eq!(parse_portal("(<<uint32 2>>,)\n"), Some("light"));
         assert_eq!(parse_portal("(<<uint32 0>>,)"), None);
         assert_eq!(parse_portal(""), None);
+    }
+
+    #[test]
+    fn the_gtk_settings_file_says_dark_or_light() {
+        assert_eq!(parse_gtk_settings("[Settings]\ngtk-theme-name=Adwaita\ngtk-application-prefer-dark-theme=1\n"), Some("dark"));
+        assert_eq!(parse_gtk_settings("[Settings]\ngtk-theme-name = Nokto\n"), Some("dark"));
+        assert_eq!(parse_gtk_settings("[Settings]\ngtk-theme-name=Adwaita\ngtk-application-prefer-dark-theme=0\n"), Some("light"));
+        assert_eq!(parse_gtk_settings("[Settings]\n"), None);
     }
 
     #[test]

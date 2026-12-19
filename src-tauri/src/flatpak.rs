@@ -149,3 +149,123 @@ pub fn icon(id: &str, scope: &str) -> Option<String> {
         .find(|path| path.is_file())
         .and_then(|path| system::file_data_uri(&path))
 }
+
+/// App IDs of the Flathub remote matching `query` in `flatpak search`,
+/// which reads the translated AppStream data stored on this machine, so a
+/// name or summary in the session language is found too. The environment
+/// is left as it is on purpose: the language decides what is searched.
+pub fn search_ids(query: &str) -> Vec<String> {
+    let Ok(out) = std::process::Command::new("flatpak")
+        .args(["search", "--columns=application", "--", query])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|id| id.contains('.') && !id.contains(' '))
+        .map(String::from)
+        .collect()
+}
+
+struct CatalogEntry {
+    id: String,
+    /// Words of the translated name and of the last part of the ID, folded.
+    names: Vec<String>,
+    /// Folded name and summary, for plain substring matches.
+    text: String,
+}
+
+/// Every app of the Flathub remote with its translated name and summary,
+/// read once from the AppStream data stored on this machine (a second).
+fn catalog() -> &'static [CatalogEntry] {
+    static CATALOG: std::sync::OnceLock<Vec<CatalogEntry>> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let Ok(out) = std::process::Command::new("flatpak")
+            .args(["remote-ls", "--app", "--columns=application,name,description", "flathub"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+        else {
+            return Vec::new();
+        };
+        let words = |t: &str| -> Vec<String> {
+            crate::apt::fold(t).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut cols = line.split('\t');
+                let id = cols.next()?.trim().to_string();
+                let name = cols.next().unwrap_or("");
+                let summary = cols.next().unwrap_or("");
+                if id.is_empty() {
+                    return None;
+                }
+                let mut names = words(name);
+                names.extend(words(id.rsplit('.').next().unwrap_or("")));
+                Some(CatalogEntry { text: crate::apt::fold(&format!("{name} {summary}")), id, names })
+            })
+            .collect()
+    })
+}
+
+fn distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut diagonal = row[0];
+        row[0] = i;
+        for j in 1..=b.len() {
+            let above = row[j];
+            row[j] = (row[j] + 1).min(row[j - 1] + 1).min(diagonal + usize::from(a[i - 1] != b[j - 1]));
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// Apps whose name, ID or summary contains the words of `query`, or has a
+/// name word a typo or two away from them ("colison" finds "Colisión").
+pub fn fuzzy_ids(query: &str) -> Vec<String> {
+    let folded = crate::apt::fold(query.trim());
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<(usize, &str)> = catalog()
+        .iter()
+        .filter_map(|app| {
+            let mut score = 0;
+            for word in &words {
+                let allowed = match word.chars().count() {
+                    0..=3 => 0,
+                    4..=6 => 1,
+                    _ => 2,
+                };
+                let best = app
+                    .names
+                    .iter()
+                    .map(|n| if n.starts_with(word) { 0 } else { distance(n, word) })
+                    .min()
+                    .unwrap_or(usize::MAX);
+                if best == 0 {
+                    continue;
+                }
+                if best <= allowed {
+                    score += best;
+                } else if app.text.contains(word) {
+                    score += 3;
+                } else {
+                    return None;
+                }
+            }
+            Some((score, app.id.as_str()))
+        })
+        .collect();
+    found.sort_by_key(|(score, _)| *score);
+    found.into_iter().take(15).map(|(_, id)| id.to_string()).collect()
+}

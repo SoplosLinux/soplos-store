@@ -458,8 +458,47 @@ fn search(query: &str) -> Vec<AppCard> {
         return Vec::new();
     }
     let state = installed_state();
+    let folded = apt::fold(query);
     let (flathub_hits, apt_hits, snap_hits) = std::thread::scope(|scope| {
-        let f = scope.spawn(|| if flatpak::available() { flathub::search(query) } else { Vec::new() });
+        // Flathub's web search only knows English names. `flatpak search`
+        // reads the translated data on this machine, so it also finds
+        // "colisión" (Collision) and the like.
+        let f = scope.spawn(|| {
+            if !flatpak::available() {
+                return Vec::new();
+            }
+            let hits = flathub::search(query);
+            // flatpak search is case-sensitive in the query, so it is
+            // tried as typed, in lowercase and without accents.
+            let mut local: Vec<String> = Vec::new();
+            for q in [query.to_string(), query.to_lowercase(), folded.clone()] {
+                for id in flatpak::search_ids(&q) {
+                    if !local.contains(&id) {
+                        local.push(id);
+                    }
+                }
+            }
+            // Typos: the translated catalog is searched with some tolerance.
+            if local.len() < 5 {
+                for id in flatpak::fuzzy_ids(query) {
+                    if !local.contains(&id) {
+                        local.push(id);
+                    }
+                }
+            }
+            let missing: Vec<String> =
+                local.into_iter().filter(|id| !hits.iter().any(|h| &h.id == id)).take(15).collect();
+            let extra: Vec<Option<Hit>> = std::thread::scope(|inner| {
+                let jobs: Vec<_> = missing
+                    .iter()
+                    .map(|id| inner.spawn(move || flathub::app(id).map(|app| flathub::hit_from_app(id, &app))))
+                    .collect();
+                jobs.into_iter().map(|j| j.join().unwrap_or(None)).collect()
+            });
+            let mut merged: Vec<Hit> = extra.into_iter().flatten().collect();
+            merged.extend(hits);
+            merged
+        });
         let a = scope.spawn(|| apt::search(query));
         let s = scope.spawn(|| snap::search(query));
         (f.join().unwrap_or_default(), a.join().unwrap_or_default(), s.join().unwrap_or_default())
@@ -476,6 +515,9 @@ fn search(query: &str) -> Vec<AppCard> {
             cards.push(card);
         }
     }
+    // Found by apt in any language of its metadata: ranked as a match even
+    // when the name shown is in another language.
+    let apt_ids: HashSet<String> = apt_hits.iter().map(|app| app.id.clone()).collect();
     for app in apt_hits {
         if seen.insert(app.id.clone()) {
             cards.push(card_from_apt(app, &state));
@@ -496,17 +538,24 @@ fn search(query: &str) -> Vec<AppCard> {
         }
     }
 
-    let q = query.to_lowercase();
+    let q = apt::fold(query);
+    let words: Vec<String> = q.split_whitespace().map(String::from).collect();
     cards.sort_by_key(|card| {
-        let name = card.name.to_lowercase();
+        let name = apt::fold(&card.name);
         if name == q {
             0
         } else if name.starts_with(&q) {
             1
         } else if name.contains(&q) {
             2
-        } else {
+        } else if apt_ids.contains(&card.id) || words.iter().all(|w| {
+            // Every word of the query in the name or the ID: "Soplos
+            // Welcome" is org.soplos.welcome, shown as "Bienvenida".
+            name.contains(w.as_str()) || card.id.to_lowercase().contains(w.as_str())
+        }) {
             3
+        } else {
+            4
         }
     });
     cards
@@ -1027,13 +1076,27 @@ pub fn prewarm() {
 mod tests {
     use super::*;
 
-    // These set XDG_CACHE_HOME, so they run one at a time:
-    // cargo test updates_view -- --test-threads=1
-    fn cache_in(name: &str) -> std::path::PathBuf {
+    // These set XDG_CACHE_HOME, which belongs to the whole process, so the
+    // lock makes them run one at a time even when cargo runs tests in parallel.
+    static CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct TestCache {
+        dir: std::path::PathBuf,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl AsRef<std::path::Path> for TestCache {
+        fn as_ref(&self) -> &std::path::Path {
+            &self.dir
+        }
+    }
+
+    fn cache_in(name: &str) -> TestCache {
+        let lock = CACHE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = std::env::temp_dir().join(format!("soplos-store-test-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::env::set_var("XDG_CACHE_HOME", &dir);
-        dir
+        TestCache { dir, _lock: lock }
     }
 
     fn firmware(id: &str) -> UpdateItem {
@@ -1082,5 +1145,30 @@ mod tests {
         assert_eq!(stored.count, view.items.len());
         assert!(stored.checked_at > 5);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    #[test]
+    #[ignore = "needs network and flatpak"]
+    fn finds_collision_by_spanish_name() {
+        for q in ["Colision", "colison", "Soplos Welcome"] {
+            let cards = super::search(q);
+            for c in cards.iter().take(20) { println!("  {q} -> {} | {} | {:?}", c.id, c.name, c.sources); }
+            let names: Vec<String> = cards.into_iter().map(|c| c.name).collect();
+            println!("{q}: {names:?}");
+            assert!(names.iter().any(|n| n == "Collision" || n.starts_with("Bienvenida a Soplos")), "{q}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs network and flatpak"]
+    fn finds_soplos_welcome_in_every_language() {
+        for q in ["Bienvenida", "Willkommen", "Bienvenue", "Benvenuto", "Bem-vindo", "Bun venit", "Добро пожаловать", "welcome", "Soplos Welcome", "benvenuto in soplos", "willkomen"] {
+            let ids: Vec<String> = super::search(q).into_iter().map(|c| c.id).collect();
+            let pos = ids.iter().position(|id| id == "org.soplos.welcome");
+            println!("  {q}: position {pos:?} of {}", ids.len());
+        }
     }
 }

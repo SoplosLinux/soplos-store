@@ -2,6 +2,20 @@
 
 All notable changes to Soplos Store are documented in this file.
 
+## [3.0.0-2] - 2026-12-19
+
+### Fixed
+
+- Search finds apps whatever language they are searched in. The names, summaries and keywords of every language of the app metadata are searched, not only the language of the session: "Willkommen", "Bienvenue" or "Bienvenida" all find Soplos Welcome.
+- Search finds Flatpak apps by their translated name too, by reading the Flathub catalog stored on the machine: "colisión" finds Collision.
+- Search ignores accents and capital letters: "camara" finds "Cámara" and "Colision" finds "Colisión".
+- Search tolerates a typo: "colison" and "willkomen" still find the app.
+- Results found in any language of the metadata are listed before the loose matches of Flathub.
+
+### Changed
+
+- Sway, the fourth Soplos desktop, is recognised: the sidebar footer names it, and the light or dark theme is also read from the GTK settings file (`gtk-4.0` or `gtk-3.0` `settings.ini`) when the desktop has no settings daemon. Any other desktop is shown with the name it announces, with a capital.
+
 ## [3.0.0-1] - 2026-12-09
 
 ### Fixed
