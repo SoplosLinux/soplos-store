@@ -2,6 +2,18 @@
 
 All notable changes to Soplos Store are documented in this file.
 
+## [3.0.0-3] - 2026-12-20
+
+### Fixed
+
+- The update icon of the tray and its notifications no longer stay after the updates were installed from a terminal or another program. While it announces updates, the notifier looks again as soon as apt, Flatpak or Snap packages change, without refreshing the package lists or asking for a password.
+
+### Changed
+
+- The notifier reads the result of the check every minute instead of every five, and waits for an upgrade to finish before looking again.
+
+The notifier already running is the previous one until the session is closed: log out and in after installing this version.
+
 ## [3.0.0-2] - 2026-12-19
 
 ### Fixed

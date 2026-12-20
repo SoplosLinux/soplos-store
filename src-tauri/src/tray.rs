@@ -19,7 +19,7 @@ use crate::{cache, checker, i18n, settings};
 const FIRST_READ_DELAY: Duration = Duration::from_secs(15);
 
 /// How often the stored result is read again (a cheap file read).
-const READ_EVERY: Duration = Duration::from_secs(300);
+const READ_EVERY: Duration = Duration::from_secs(60);
 
 enum Message {
     CheckNow,
@@ -103,11 +103,19 @@ fn open_updates() {
     }
 }
 
-/// The stored count; checks first when there is none or it is too old, or
-/// when asked to.
+/// The stored count; checks first when there is none or it is too old, when
+/// packages changed since (an upgrade in a terminal), or when asked to.
 fn current_count(interval: Duration, force: bool) -> usize {
     match checker::read() {
-        Some(stored) if !force && checker::age().is_some_and(|age| age < interval) => stored.count,
+        Some(stored) if !force && checker::age().is_some_and(|age| age < interval) => {
+            // Only while something is announced: look again, without
+            // "apt update", if it may have been installed already.
+            if stored.count > 0 && checker::outdated(stored.checked_at) {
+                checker::check_and_store()
+            } else {
+                stored.count
+            }
+        }
         // "Check now" of the menu always refreshes the lists first.
         _ => checker::refresh_and_check(if force { Duration::ZERO } else { interval }),
     }

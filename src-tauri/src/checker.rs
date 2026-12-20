@@ -54,10 +54,47 @@ pub fn save(items: Vec<UpdateItem>) -> Stored {
 /// Like `save`, with the packages that come in and go out with the updates.
 pub fn save_with_plan(items: Vec<UpdateItem>, added: Vec<PlanChange>, removed: Vec<PlanChange>) -> Stored {
     let stored = Stored { count: items.len(), checked_at: now(), items: Some(items), added, removed };
-    if let Ok(data) = serde_json::to_vec(&stored) {
+    write(&stored);
+    stored
+}
+
+fn write(stored: &Stored) {
+    if let Ok(data) = serde_json::to_vec(stored) {
         let _ = std::fs::write(file(), data);
     }
-    stored
+}
+
+/// What apt, Flatpak and Snap touch when something is installed, updated or
+/// removed, whoever does it: a terminal, another store or this one.
+fn package_marks() -> Vec<std::path::PathBuf> {
+    let mut marks: Vec<std::path::PathBuf> =
+        ["/var/lib/dpkg/status", "/var/lib/flatpak/.changed", "/var/lib/snapd/snaps"].iter().map(Into::into).collect();
+    if let Some(home) = std::env::var_os("HOME") {
+        marks.push(std::path::PathBuf::from(home).join(".local/share/flatpak/.changed"));
+    }
+    marks
+}
+
+/// Seconds since the Unix epoch of the newest change among `paths`.
+fn newest_change(paths: &[std::path::PathBuf]) -> Option<u64> {
+    paths
+        .iter()
+        .filter_map(|path| std::fs::metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok())
+        .map(|since| since.as_secs())
+        .max()
+}
+
+/// A change this recent may be an upgrade still going on.
+const SETTLE_SECS: u64 = 30;
+
+fn is_outdated(checked_at: u64, changed_at: u64, now: u64) -> bool {
+    changed_at >= checked_at && now.saturating_sub(changed_at) >= SETTLE_SECS
+}
+
+/// True when packages changed after `checked_at`, so the stored updates may
+/// already be installed.
+pub fn outdated(checked_at: u64) -> bool {
+    newest_change(&package_marks()).is_some_and(|changed_at| is_outdated(checked_at, changed_at, now()))
 }
 
 /// How long ago the stored result was made; None when there is none.
@@ -67,6 +104,9 @@ pub fn age() -> Option<Duration> {
 
 /// Looks in every source and stores the result.
 pub fn scan_and_store() -> Stored {
+    // The time the look started: something installed while it runs is newer
+    // than the result, and is looked at again.
+    let started = now();
     apt::invalidate_installed();
     let (mut items, mut added, mut removed) = (Vec::new(), Vec::new(), Vec::new());
     for source in catalog::scan() {
@@ -74,7 +114,10 @@ pub fn scan_and_store() -> Stored {
         added.extend(source.added);
         removed.extend(source.removed);
     }
-    save_with_plan(items, added, removed)
+    let mut stored = save_with_plan(items, added, removed);
+    stored.checked_at = started;
+    write(&stored);
+    stored
 }
 
 /// Checks and stores the result; returns how many updates there are.
@@ -126,4 +169,22 @@ pub fn run() -> i32 {
     let found = refresh_and_check(config.interval());
     eprintln!("soplos-store check: {found} updates found");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_is_outdated_once_packages_change_after_it_and_settle() {
+        assert!(is_outdated(100, 150, 200));
+        assert!(!is_outdated(100, 90, 200), "changed before the check");
+        assert!(!is_outdated(100, 190, 200), "still changing");
+    }
+
+    #[test]
+    fn the_newest_change_ignores_what_is_missing() {
+        assert_eq!(newest_change(&["/nonexistent-soplos".into()]), None);
+        assert!(newest_change(&["/nonexistent-soplos".into(), "/".into()]).is_some());
+    }
 }
