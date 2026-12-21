@@ -2,6 +2,12 @@
 
 All notable changes to Soplos Store are documented in this file.
 
+## [3.0.0-4] - 2026-12-21
+
+### Added
+
+- NVIDIA drivers on Linux 7.4: the patches that are applied to the DKMS sources before the module is built now include the ones for 7.4, which removed the plane and crtc `reset` hooks of DRM, `VM_SPECIAL` and `is_vm_hugetlb_page()`. They are the files `nvidia-580-kernel7.4.patch` (open modules 580, 590 and 610) and `nvidia-550-kernel7.4.patch` (Debian 550) of nvidia-patches, tried in that order and only on sources that still have the old DRM hooks, so NVIDIA 620, which already has the change, and the kernels before 7.4 are not affected.
+
 ## [3.0.0-3] - 2026-12-20
 
 ### Fixed

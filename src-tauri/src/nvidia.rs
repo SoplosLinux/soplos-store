@@ -676,12 +676,21 @@ if grep -q "CONFIG_CC_IS_CLANG=y" "/boot/config-$(uname -r)" 2>/dev/null; then
 fi
 "#;
 
+// Linux 7.4 for the NVIDIA open modules 580, 590 and 610 (the same file applies to
+// the three, with fuzz at most 1), and for the 550 of Debian. NVIDIA 620.85.02
+// already has the change and needs neither. They are the files of
+// nvidia-patches/patches/nvidia-{580,550}-kernel7.4.patch.
+const NV_OPEN_KERNEL74_PATCH: &str = include_str!("../resources/nvidia/nvidia-580-kernel7.4.patch");
+const NV_550_KERNEL74_PATCH: &str = include_str!("../resources/nvidia/nvidia-550-kernel7.4.patch");
+
 pub(crate) fn nvidia_dkms_patch_commands() -> String {
     let mmap_patch = NV_MMAP_VMA_LOCK_PATCH.replace('\'', "'\\''");
     let string_h_patch = NV_STRING_H_PATCH.replace('\'', "'\\''");
     let dmem_patch = NV_DMEM_CGROUP_INIT_PATCH.replace('\'', "'\\''");
     let compat550_patch = NV_550_KERNEL72_COMPAT_PATCH.replace('\'', "'\\''");
     let compat590_patch = NV_590_KERNEL72_COMPAT_PATCH.replace('\'', "'\\''");
+    let open74_patch = NV_OPEN_KERNEL74_PATCH.replace('\'', "'\\''");
+    let p550_74_patch = NV_550_KERNEL74_PATCH.replace('\'', "'\\''");
 
     format!(
         "for NVIDIA_SRC in /usr/src/nvidia-*/; do \
@@ -751,6 +760,24 @@ pub(crate) fn nvidia_dkms_patch_commands() -> String {
         echo \"Warning: NVIDIA 590 compatibility patch failed for ${{NV_ROOT}} - DKMS may fail.\"; \
       else \
         echo \"Warning: NVIDIA 590 compatibility patch does not apply cleanly to ${{NV_ROOT}} - DKMS may fail.\"; \
+      fi; \
+    fi; \
+    NV_CRTC=\"${{NV_ROOT}}nvidia-drm/nvidia-drm-crtc.c\"; \
+    if [ -f \"$NV_CRTC\" ] && \
+       grep -q 'drm_atomic_helper_plane_reset(plane)' \"$NV_CRTC\" 2>/dev/null && \
+       ! grep -q 'NV_DRM_PLANE_FUNCS_HAS_ATOMIC_CREATE_STATE' \"$NV_CRTC\" 2>/dev/null; then \
+      NV_P74_DONE=0; \
+      for NV_P74 in '{open74_patch}' '{p550_74_patch}'; do \
+        if printf '%s' \"$NV_P74\" | patch --fuzz=5 -p1 -d \"$NV_ROOT\" --dry-run > /dev/null 2>&1; then \
+          echo \"Applying NVIDIA Linux 7.4 compatibility patch to ${{NV_ROOT}}...\"; \
+          printf '%s' \"$NV_P74\" | patch --fuzz=5 -p1 -d \"$NV_ROOT\" && NV_P74_DONE=1; \
+          break; \
+        fi; \
+      done; \
+      if [ \"$NV_P74_DONE\" = 1 ]; then \
+        echo \"NVIDIA 7.4 compatibility patch applied.\"; \
+      else \
+        echo \"Warning: no NVIDIA 7.4 compatibility patch applies cleanly to ${{NV_ROOT}} - DKMS may fail.\"; \
       fi; \
     fi; \
   done; \
@@ -1011,6 +1038,7 @@ mod tests {
         let script = cuda_script("620").unwrap();
         assert!(script.contains("NV_P590"), "Fix 7 for the 590 open modules");
         assert!(script.contains("NV_P550"), "Fix 6 for the 550");
+        assert!(script.contains("NV_P74"), "Linux 7.4 for the 550, 580, 590 and 610");
         assert!(script.contains("dkms autoinstall"));
     }
 }
