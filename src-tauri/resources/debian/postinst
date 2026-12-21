@@ -1,9 +1,35 @@
 #!/bin/sh
+# When the package is installed or updated, the update check timer is enabled
+# for every user and the kernel hook of the nvidia-patches project is put in
+# place, and it runs once, so the sources of the NVIDIA driver are left patched
+# and the kernels that arrive later from a terminal build the module with no
+# help. The hook is only installed on a computer that has an NVIDIA graphics
+# card (the card, not the driver, so it is already there when the driver is
+# installed later); on any other computer nothing of it is left in /etc, and
+# what an earlier install left is removed. It never makes the installation fail.
 set -e
 
-# Enable the update check timer for every user (a systemd user timer).
-if [ "$1" = "configure" ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl --global enable soplos-store-updates.timer >/dev/null 2>&1 || true
+if [ "$1" = "configure" ]; then
+    # Enable the update check timer for every user (a systemd user timer).
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --global enable soplos-store-updates.timer >/dev/null 2>&1 || true
+    fi
+
+    HOOK=/usr/lib/soplos-store/00-soplos-nvidia-patches
+    if lspci 2>/dev/null | grep -i -E 'vga|display|3d controller' | grep -qi nvidia; then
+        if [ -f "$HOOK" ]; then
+            for dir in /etc/kernel/postinst.d /etc/kernel/header_postinst.d; do
+                mkdir -p "$dir"
+                install -m 755 "$HOOK" "$dir/00-soplos-nvidia-patches" || true
+            done
+            "$HOOK" || true
+        fi
+    else
+        rm -f /etc/kernel/postinst.d/00-soplos-nvidia-patches \
+              /etc/kernel/header_postinst.d/00-soplos-nvidia-patches
+        rm -rf /var/lib/soplos-nvidia-patches
+        rm -f /var/log/soplos-nvidia-patches.log
+    fi
 fi
 
 exit 0

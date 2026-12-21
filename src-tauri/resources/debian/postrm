@@ -1,0 +1,24 @@
+#!/bin/sh
+# What the package leaves on the computer when it is removed: the kernel hook of
+# the nvidia-patches project, unless Soplos Welcome, Soplos Kernel Installer or
+# Soplos Linux Installer, which put the same one in place, is still installed.
+set -e
+
+case "$1" in
+    remove|purge)
+        still=0
+        for pkg in soplos-welcome soplos-kernel-installer soplos-linux-installer; do
+            if dpkg-query -W -f='${db:Status-Abbrev}' "$pkg" 2>/dev/null | grep -q '^ii'; then
+                still=1
+            fi
+        done
+        if [ "$still" = 0 ]; then
+            rm -f /etc/kernel/postinst.d/00-soplos-nvidia-patches \
+                  /etc/kernel/header_postinst.d/00-soplos-nvidia-patches
+            rm -rf /var/lib/soplos-nvidia-patches
+            rm -f /var/log/soplos-nvidia-patches.log
+        fi
+        ;;
+esac
+
+exit 0
