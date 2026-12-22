@@ -1,8 +1,15 @@
+<script context="module" lang="ts">
+  import type { SourceKind } from "../lib/api";
+  // Kept between visits: opening an app and coming back leaves the search
+  // and the filter as they were.
+  let savedView: { filter: "all" | SourceKind; query: string } = { filter: "all", query: "" };
+</script>
+
 <script lang="ts">
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
   import { Check, Trash2 } from "lucide-svelte";
-  import { api, type InstalledApp, type SourceKind } from "../lib/api";
+  import { api, type InstalledApp } from "../lib/api";
   import { availableSources } from "../lib/sources";
   import { jobs, overrides, runJob } from "../lib/jobs";
   import AppIcon from "../components/AppIcon.svelte";
@@ -12,9 +19,10 @@
 
   let apps: InstalledApp[] = [];
   let loaded = false;
-  let filter: "all" | SourceKind = "all";
+  let filter: "all" | SourceKind = savedView.filter;
   $: FILTERS = ["all", ...$availableSources] as ("all" | SourceKind)[];
-  let query = "";
+  let query = savedView.query;
+  $: savedView = { filter, query };
 
   let multiSelect = false;
   let selected = new Set<string>();

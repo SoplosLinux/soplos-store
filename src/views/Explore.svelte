@@ -2,10 +2,14 @@
   import type { AppCard, Section } from "../lib/api";
   // Kept between visits so going back to Explore does not reload it.
   let cachedSections: Section[] | null = null;
+  // The search is kept too: opening an app and coming back shows the same
+  // results instead of an empty search.
+  let savedSearch = { query: "", searchedFor: "", results: [] as AppCard[] };
 
-  /** Forgets the cached sections so the next visit loads them again (F5). */
+  /** Forgets the cached sections and the search so the next visit starts clean (F5). */
   export function clearExploreCache() {
     cachedSections = null;
+    savedSearch = { query: "", searchedFor: "", results: [] };
   }
 </script>
 
@@ -25,10 +29,12 @@
 
   let sections: Section[] = cachedSections ?? [];
   let loaded = cachedSections !== null;
-  let query = "";
-  let searchedFor = "";
-  let results: AppCard[] = [];
+  let query = savedSearch.query;
+  let searchedFor = savedSearch.searchedFor;
+  let results: AppCard[] = savedSearch.results;
   let searching = false;
+
+  $: savedSearch = { query, searchedFor, results };
 
   onMount(async () => {
     if (cachedSections) return;

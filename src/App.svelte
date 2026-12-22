@@ -43,6 +43,9 @@
 
   let active = "explore";
   let stack: Page[] = [];
+  // Scroll position of each page left underneath, so Back returns to the
+  // same place in the list.
+  let scrolls: number[] = [];
   let envLabel = "";
   let aboutOpen = false;
   let refreshKey = 0;
@@ -66,18 +69,23 @@
     if (id === "drivers" && active === "drivers") driversKey++;
     active = id;
     stack = [];
+    scrolls = [];
     scrollTop();
   }
 
   function push(next: Page) {
+    scrolls = [...scrolls, scroller ? scroller.scrollTop : 0];
     stack = [...stack, next];
     scrollTop();
   }
 
-  function back() {
+  async function back() {
     if (stack.length === 0) return;
+    const restore = scrolls[scrolls.length - 1] ?? 0;
+    scrolls = scrolls.slice(0, -1);
     stack = stack.slice(0, -1);
-    scrollTop();
+    await tick();
+    if (scroller) scroller.scrollTop = restore;
   }
 
   function scrollTop() {
@@ -101,7 +109,10 @@
   // Ctrl+F: goes to a page that has a search (Explore or Installed) and
   // unfolds its search box.
   async function focusSearch() {
-    if (stack.length) stack = [];
+    if (stack.length) {
+      stack = [];
+      scrolls = [];
+    }
     if (active !== "explore" && active !== "installed") active = "explore";
     await tick();
     searchRequest.update((n) => n + 1);

@@ -2,6 +2,14 @@
 
 All notable changes to Soplos Store are documented in this file.
 
+## [3.0.0-6] - 2026-12-22
+
+### Fixed
+
+- Going back from an app to Explore, the search is kept: the text, the results and the open search box, instead of an empty page. F5 clears it.
+- The same in Installed, which also keeps its source filter.
+- Back returns to the same place in the list: the scroll position of the page underneath is restored instead of jumping to the top.
+
 ## [3.0.0-5] - 2026-12-21
 
 ### Fixed
