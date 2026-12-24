@@ -58,6 +58,12 @@
     "system": "Per tutti gli utenti",
     "cancel": "Annulla"
   },
+  "removal": {
+    "title": "Disinstalla {name}",
+    "also": "{count, plural, one {Verrà disinstallato anche un altro pacchetto:} other {Verranno disinstallati anche altri # pacchetti:}}",
+    "essential": "{name} fa parte del sistema, oppure con esso verrebbe rimosso qualcosa di cui il sistema ha bisogno. Non può essere disinstallato dallo Store.",
+    "confirm": "Disinstalla tutto"
+  },
   "sources": {
     "apt": "APT",
     "flatpak": "Flatpak",
@@ -67,6 +73,7 @@
   },
   "explore": {
     "searchPlaceholder": "Cerca applicazioni (Invio cerca in Debian, Flathub e Snap)",
+    "packages": "Pacchetti",
     "results": "Risultati per «{query}»",
     "noResults": "Nessuna applicazione trovata per «{query}».",
     "unavailable": "Impossibile caricare il catalogo. Controlla la connessione di rete."

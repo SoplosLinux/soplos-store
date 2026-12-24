@@ -2,6 +2,26 @@
 
 All notable changes to Soplos Store are documented in this file.
 
+## [3.0.0-7] - 2026-12-24
+
+### Added
+
+- The search also finds packages that are no application and have no AppStream entry, such as `soplos-icons`, themes, wallpapers or terminal tools. They are listed after the applications, under "Packages", looking only at their names: the exact one first, then the ones that start like it, 40 at most. Their page shows the description, version, sizes and website, with the button to install or uninstall them.
+- Before uninstalling from the page of an app or package that comes from APT, the Store asks apt what else would go. If other packages would, it lists them and asks for confirmation. What the system needs (essential and protected packages) cannot be uninstalled from there.
+- The bar at the bottom of the window shows the real progress with APT, Flatpak and AppImage updates. When the tool gives no percentage, the bar only moves, as before.
+
+### Optimized
+
+- The carousels only move and load their images while they are on screen, and stop when the window is minimized. The same for the one in Drivers.
+- Icons are loaded when they are about to be seen, instead of all those of the page at once. The screenshots of an app appear one by one, without waiting for the last.
+- The output of a job reaches the window in groups, at most ten times a second, instead of redrawing it for every line. The full log is only put together while it is open.
+- Changing a setting no longer makes the window wait for systemd. The update timer is only set up again when the automatic check or its frequency changes, not with every setting and every start.
+- The light or dark theme of the desktop is no longer asked every 4 seconds. The app follows it when the desktop says that it changed, so it is seen at once.
+
+### Fixed
+
+- Flatpak runs without `--noninteractive`, which hid its progress and also kept the system from asking for the password when it is needed.
+
 ## [3.0.0-6] - 2026-12-22
 
 ### Fixed

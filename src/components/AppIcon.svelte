@@ -1,14 +1,17 @@
 <script lang="ts">
   import { Package } from "lucide-svelte";
   import { resolveImage } from "../lib/images";
+  import { whenNear } from "../lib/visible";
 
   export let src: string | null | undefined;
   export let size = 48;
 
   let url: string | null = null;
   let failed = false;
+  // Loaded when it is about to be seen: a category can have 150 of them.
+  let near = false;
 
-  $: load(src);
+  $: if (near) load(src);
 
   async function load(source: string | null | undefined) {
     failed = false;
@@ -28,7 +31,7 @@
     on:error={() => (failed = true)}
   />
 {:else}
-  <div class="rounded-lg bg-surface-2 grid place-items-center shrink-0 text-text-muted" style="width: {size}px; height: {size}px">
+  <div class="rounded-lg bg-surface-2 grid place-items-center shrink-0 text-text-muted" style="width: {size}px; height: {size}px" use:whenNear={() => (near = true)}>
     <Package size={Math.round(size * 0.5)} />
   </div>
 {/if}

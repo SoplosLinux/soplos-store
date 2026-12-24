@@ -58,6 +58,12 @@
     "system": "Für alle Benutzer",
     "cancel": "Abbrechen"
   },
+  "removal": {
+    "title": "{name} deinstallieren",
+    "also": "{count, plural, one {Ein weiteres Paket wird ebenfalls deinstalliert:} other {# weitere Pakete werden ebenfalls deinstalliert:}}",
+    "essential": "{name} gehört zum System, oder mit ihm würde etwas entfernt, das das System braucht. Es kann nicht über den Store deinstalliert werden.",
+    "confirm": "Alle deinstallieren"
+  },
   "sources": {
     "apt": "APT",
     "flatpak": "Flatpak",
@@ -67,6 +73,7 @@
   },
   "explore": {
     "searchPlaceholder": "Apps suchen (Eingabe durchsucht Debian, Flathub und Snap)",
+    "packages": "Pakete",
     "results": "Ergebnisse für „{query}“",
     "noResults": "Keine Apps für „{query}“ gefunden.",
     "unavailable": "Der Katalog konnte nicht geladen werden. Prüfe die Netzwerkverbindung."

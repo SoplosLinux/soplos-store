@@ -124,7 +124,8 @@ pub fn run() {
         }))
         // The tray must be running while the app is open (it exits by
         // itself if one already is, or if automatic checks are off).
-        .setup(|_| {
+        .setup(|app| {
+            system_theme::watch_gtk_theme(app.handle().clone());
             let _ = tray::start_tray();
             Ok(())
         })
@@ -135,6 +136,7 @@ pub fn run() {
             catalog::get_category,
             catalog::search_apps,
             catalog::get_app_detail,
+            catalog::get_removal_plan,
             catalog::get_installed,
             catalog::get_updates,
             catalog::rescan_updates,

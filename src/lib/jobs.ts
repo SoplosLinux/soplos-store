@@ -1,11 +1,11 @@
-import { writable, get } from "svelte/store";
+import { derived, writable, get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { _ } from "svelte-i18n";
 import { busy } from "./busy";
 import { settings } from "./settings";
-import { api, type SourceKind } from "./api";
-import { newProgress, track, isStatusLine, type JobProgress } from "./updateProgress";
+import { api, type RemovalPlan, type SourceKind } from "./api";
+import { newProgress, track, logText, isBar, totalExpires, type JobProgress } from "./updateProgress";
 
 export type JobAction =
   | "install"
@@ -50,6 +50,36 @@ const MAX_LINES = 400;
 
 export const jobs = writable<Job[]>([]);
 
+/** How far the running job is, 0 to 1; null when nothing says it. */
+export const jobFraction = derived(
+  jobs,
+  (list, set: (value: number | null) => void) => {
+    const now = Date.now();
+    const [last] = list
+      .filter((j) => j.status === "running" && totalExpires(j.progress) > now)
+      .sort((a, b) => b.progress.total!.at - a.progress.total!.at);
+    set(last ? last.progress.total!.percent / 100 : null);
+    if (!last) return;
+    // Without news for a while, the percentage stops being true.
+    const timer = setTimeout(() => set(null), totalExpires(last.progress) - now);
+    return () => clearTimeout(timer);
+  },
+  null as number | null,
+);
+
+/** Adds lines to the log of a job, and reads from them how far it is. */
+function addLines(progress: JobProgress, log: string[], lines: string[]): string[] {
+  const next = [...log];
+  for (const line of lines) {
+    track(progress, line);
+    const text = logText(line);
+    if (!text) continue;
+    if (isBar(text) && next.length && isBar(next[next.length - 1])) next[next.length - 1] = text;
+    else next.push(text);
+  }
+  return next.slice(-MAX_LINES);
+}
+
 /** Installed state changed by jobs in this session, by "<appId>:<source>". */
 export const overrides = writable<Record<string, boolean>>({});
 
@@ -63,20 +93,12 @@ let listening = false;
 export async function initJobs() {
   if (listening) return;
   listening = true;
-  await listen<{ id: number; line: string }>("job-line", ({ payload }) => {
+  await listen<{ id: number; lines: string[] }>("job-lines", ({ payload }) => {
     if (!get(jobs).some((j) => j.id === payload.id)) {
-      earlyLines.set(payload.id, [...(earlyLines.get(payload.id) ?? []), payload.line]);
+      earlyLines.set(payload.id, [...(earlyLines.get(payload.id) ?? []), ...payload.lines]);
       return;
     }
-    jobs.update((list) =>
-      list.map((j) => {
-        if (j.id !== payload.id) return j;
-        track(j.progress, payload.line);
-        // The status lines apt writes for the progress are not part of its output.
-        const lines = isStatusLine(payload.line) ? j.lines : [...j.lines, payload.line].slice(-MAX_LINES);
-        return { ...j, lines, progress: j.progress };
-      }),
-    );
+    jobs.update((list) => list.map((j) => (j.id === payload.id ? { ...j, lines: addLines(j.progress, j.lines, payload.lines) } : j)));
   });
   await listen<JobDone>("job-done", ({ payload }) => finish(payload));
 }
@@ -104,9 +126,9 @@ export async function runJob(title: string, request: JobRequest, key?: string): 
   }
   busy.update((n) => n + 1);
   const early = earlyLines.get(id) ?? [];
-  const progress = newProgress();
-  early.forEach((line) => track(progress, line));
-  jobs.update((list) => [...list.slice(-20), { id, title, key, lines: early.filter((line) => !isStatusLine(line)), progress, status: "running" }]);
+  const progress = newProgress(request.source, request.ids?.length);
+  const lines = addLines(progress, [], early);
+  jobs.update((list) => [...list.slice(-20), { id, title, key, lines, progress, status: "running" }]);
   earlyLines.delete(id);
   return new Promise((resolve) => {
     waiting.set(id, resolve);
@@ -152,6 +174,29 @@ export async function chooseScope(name: string): Promise<"user" | "system" | nul
       answer: (scope) => {
         scopeQuestion.set(null);
         resolve(scope);
+      },
+    });
+  });
+}
+
+/** Pending question shown by RemoveDialog: what would go, and the answer callback. */
+export const removeQuestion = writable<{ name: string; plan: RemovalPlan; answer: (yes: boolean) => void } | null>(null);
+
+/**
+ * Before removing a package from APT: whether to go on. It asks only when
+ * other packages would go with it, and refuses what the system needs.
+ */
+export async function confirmRemoval(name: string, packages: string[]): Promise<boolean> {
+  const plan = await api.removalPlan(packages).catch(() => null);
+  // Without a plan apt cannot remove it either, and the job says why.
+  if (!plan || (!plan.essential && plan.also.length === 0)) return true;
+  return new Promise((resolve) => {
+    removeQuestion.set({
+      name,
+      plan,
+      answer: (yes) => {
+        removeQuestion.set(null);
+        resolve(yes && !plan.essential);
       },
     });
   });

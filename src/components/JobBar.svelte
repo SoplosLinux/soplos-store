@@ -17,7 +17,8 @@
   $: job = [...session].reverse().find((j) => j.status === "running") ?? session[session.length - 1];
   $: visible = !!job;
   $: lastLine = job?.lines[job.lines.length - 1] ?? "";
-  $: log = session.map((j) => `── ${j.title} ──\n${j.lines.join("\n")}`).join("\n\n");
+  // Put together only while it is open: it can be thousands of lines.
+  $: log = !expanded ? "" : session.map((j) => `── ${j.title} ──\n${j.lines.join("\n")}`).join("\n\n");
 
   // Keeps the log scrolled to the newest line. Done as an action on the
   // element itself: assigning to a component variable's property

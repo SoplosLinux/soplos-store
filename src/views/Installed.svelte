@@ -98,6 +98,8 @@
       (!query || app.name.toLowerCase().includes(query.toLowerCase())),
   );
 
+  // Once for the whole list, instead of looking through the jobs in each row.
+  $: busyKeys = new Set($jobs.filter((j) => j.status === "running").map((j) => j.key));
   $: isAnyRunning = $jobs.some((j) => j.status === "running");
 </script>
 
@@ -193,10 +195,10 @@
         {#if !multiSelect}
           <button
             class="px-2.5 py-1.5 rounded text-[0.75rem] font-semibold border border-danger text-danger hover:bg-danger/10 shrink-0 disabled:opacity-60 disabled:cursor-default"
-            disabled={$jobs.some((j) => j.key === app.id && j.status === "running")}
+            disabled={busyKeys.has(app.id)}
             on:click|stopPropagation={() => remove(app)}
           >
-            {$jobs.some((j) => j.key === app.id && j.status === "running") ? $_("common.removing") : $_("common.uninstall")}
+            {busyKeys.has(app.id) ? $_("common.removing") : $_("common.uninstall")}
           </button>
         {/if}
       </div>

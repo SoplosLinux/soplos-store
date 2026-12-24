@@ -22,6 +22,16 @@ pub struct AppCard {
     pub categories: Vec<String>,
 }
 
+/// What removing a package would do, told before it is done.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovalPlan {
+    /// The other packages that would go with it.
+    pub also: Vec<String>,
+    /// The system cannot work without something that would go.
+    pub essential: bool,
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Section {

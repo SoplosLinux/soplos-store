@@ -1,7 +1,7 @@
 <script lang="ts">
   import { _ } from "svelte-i18n";
   import { api, type SourceKind, type SourceOption } from "../lib/api";
-  import { jobs, overrides, runJob, chooseScope } from "../lib/jobs";
+  import { jobs, overrides, runJob, chooseScope, confirmRemoval } from "../lib/jobs";
   import { showToast } from "../lib/toast";
 
   // Installs or removes one app. The app page passes the source the user
@@ -44,8 +44,11 @@
     }
   }
 
+  // While the removal is being checked or asked about, before its job exists.
+  let checking = false;
+
   async function act() {
-    if (!target || running) return;
+    if (!target || running || checking) return;
     const ref = target;
     const action = installed ? "remove" : "install";
     let scope: "user" | "system" | undefined;
@@ -53,6 +56,12 @@
       const chosen = await chooseScope(name);
       if (!chosen) return;
       scope = chosen;
+    }
+    if (ref.kind === "apt" && action === "remove") {
+      checking = true;
+      const goOn = await confirmRemoval(name, [ref.id]);
+      checking = false;
+      if (!goOn) return;
     }
     const title = $_(action === "install" ? "jobs.installing" : "jobs.removing", { values: { name } });
     const ok = await runJob(title, { action, source: ref.kind, ids: [ref.id], scope }, appId);
@@ -73,7 +82,7 @@
     class="rounded font-semibold shrink-0 disabled:opacity-60 disabled:cursor-default {large ? 'px-5 py-2 text-[0.88rem]' : 'px-2.5 py-1.5 text-[0.75rem]'} {installed
       ? 'border border-danger text-danger hover:bg-danger/10'
       : 'bg-primary hover:bg-primary-hover text-white'}"
-    disabled={running}
+    disabled={running || checking}
     on:click|stopPropagation={act}
   >
     {#if running}

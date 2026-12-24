@@ -17,6 +17,12 @@ export interface AppCard {
   categories: string[];
 }
 
+/** What removing packages would do: the others that would go, and whether the system needs any of them. */
+export interface RemovalPlan {
+  also: string[];
+  essential: boolean;
+}
+
 export interface Section {
   id: string;
   featured: AppCard[];
@@ -151,12 +157,16 @@ export interface LocalPackage {
   size: string;
 }
 
+/** Starts the ID of a package that is no app (see apt.rs). */
+export const PACKAGE_PREFIX = "deb:";
+
 // Every call shows the progress strip at the bottom while it runs.
 export const api = {
   explore: () => track(invoke<Section[]>("get_explore")),
   category: (category: string) => track(invoke<Section | null>("get_category", { category })),
   search: (query: string) => track(invoke<AppCard[]>("search_apps", { query })),
   detail: (id: string) => track(invoke<AppDetail | null>("get_app_detail", { id })),
+  removalPlan: (packages: string[]) => track(invoke<RemovalPlan | null>("get_removal_plan", { packages })),
   installed: () => track(invoke<InstalledApp[]>("get_installed")),
   /** The result of the last check, instantly (it only looks again when there is none). */
   updates: () => track(invoke<UpdatesView>("get_updates")),

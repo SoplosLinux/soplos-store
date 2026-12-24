@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import { onScreen } from "../lib/visible";
   import type { AppCard } from "../lib/api";
   import { resolveImage } from "../lib/images";
   import AppIcon from "./AppIcon.svelte";
@@ -15,11 +16,14 @@
 
   let index = 0;
   let paused = false;
+  // Out of sight it does not move and downloads nothing: Explore has one
+  // for each section, and only one or two of them are ever on screen.
+  let visible = false;
   let shots: Record<string, string | null> = {};
 
   // Only the slide on screen and the next one are downloaded; the large
   // screenshots of all of them at once would slow the first load down.
-  $: for (const app of apps.filter((_, i) => i === index || i === (index + 1) % apps.length)) loadShot(app);
+  $: if (visible) for (const app of apps.filter((_, i) => i === index || i === (index + 1) % apps.length)) loadShot(app);
 
   async function loadShot(app: AppCard) {
     if (!app.screenshot || app.id in shots) return;
@@ -27,9 +31,12 @@
     shots[app.id] = await resolveImage(app.screenshot);
   }
 
-  const timer = setInterval(() => {
-    if (!paused && apps.length > 1) index = (index + 1) % apps.length;
-  }, INTERVAL_MS);
+  let timer: ReturnType<typeof setInterval> | undefined;
+  $: run(visible && !paused && apps.length > 1);
+  function run(moving: boolean) {
+    clearInterval(timer);
+    timer = moving ? setInterval(() => (index = (index + 1) % apps.length), INTERVAL_MS) : undefined;
+  }
   onDestroy(() => clearInterval(timer));
 </script>
 
@@ -37,6 +44,7 @@
   <div
     class="relative h-[340px] rounded border border-border overflow-hidden bg-panel"
     role="region"
+    use:onScreen={(seen) => (visible = seen)}
     on:mouseenter={() => (paused = true)}
     on:mouseleave={() => (paused = false)}
   >

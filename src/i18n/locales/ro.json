@@ -58,6 +58,12 @@
     "system": "Pentru toți utilizatorii",
     "cancel": "Anulează"
   },
+  "removal": {
+    "title": "Dezinstalează {name}",
+    "also": "{count, plural, one {Va fi dezinstalat și un alt pachet:} few {Vor fi dezinstalate și alte # pachete:} other {Vor fi dezinstalate și alte # de pachete:}}",
+    "essential": "{name} face parte din sistem sau, odată cu el, ar fi eliminat ceva de care sistemul are nevoie. Nu poate fi dezinstalat din Store.",
+    "confirm": "Dezinstalează tot"
+  },
   "sources": {
     "apt": "APT",
     "flatpak": "Flatpak",
@@ -67,6 +73,7 @@
   },
   "explore": {
     "searchPlaceholder": "Caută aplicații (Enter caută în Debian, Flathub și Snap)",
+    "packages": "Pachete",
     "results": "Rezultate pentru „{query}”",
     "noResults": "Nu s-a găsit nicio aplicație pentru „{query}”.",
     "unavailable": "Catalogul nu a putut fi încărcat. Verifică conexiunea la rețea."

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_yaml::Value;
 
-use crate::models::{Link, ReleaseInfo};
-use crate::{odrs, system, text};
+use crate::models::{Link, ReleaseInfo, RemovalPlan};
+use crate::{odrs, system, text, validate};
 
 const LISTS_DIR: &str = "/var/lib/apt/lists";
 
@@ -584,6 +584,162 @@ pub fn search(query: &str) -> Vec<&'static AptApp> {
     found.into_iter().take(40).map(|(_, app)| app).collect()
 }
 
+/// Starts the ID of a package that has no app entry in the metadata (icon
+/// themes, wallpapers, terminal tools): "deb:soplos-icons".
+pub const PACKAGE_PREFIX: &str = "deb:";
+
+const MAX_PACKAGES: usize = 40;
+
+/// Output of apt-cache with the descriptions in the language of the app when
+/// they are translated. The names of the fields never are.
+fn apt_cache(args: &[&str]) -> Option<String> {
+    let result = std::process::Command::new("apt-cache")
+        .args(["-o", &format!("Acquire::Languages::={}", system::language()), "-o", "Acquire::Languages::=en"])
+        .args(args)
+        .env("LC_ALL", "C.UTF-8")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    result.status.success().then(|| String::from_utf8_lossy(&result.stdout).into_owned())
+}
+
+/// The words of a search as patterns for the names of packages; None when
+/// they cannot be part of one.
+fn name_patterns(query: &str) -> Option<Vec<String>> {
+    let folded = fold(query.trim());
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    let valid = |w: &&str| w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '-' | '.'));
+    if words.iter().map(|w| w.len()).sum::<usize>() < 2 || !words.iter().all(valid) {
+        return None;
+    }
+    // apt-cache takes regular expressions, where these two mean something else.
+    Some(words.iter().map(|w| w.replace('.', "[.]").replace('+', "[+]")).collect())
+}
+
+/// Orders what `apt-cache search` found: the exact name, the names that start
+/// like it and the rest; in each group the packages for developers go last.
+fn rank_packages(output: &str, query: &str) -> Vec<(String, String)> {
+    let wanted = fold(query).split_whitespace().collect::<Vec<_>>().join("-");
+    let mut found: Vec<(u8, bool, String, String)> = output
+        .lines()
+        .filter_map(|line| {
+            let (name, summary) = line.split_once(" - ")?;
+            let group = if name == wanted {
+                0
+            } else if name.starts_with(&wanted) {
+                1
+            } else {
+                2
+            };
+            let technical = ["-dev", "-dbg", "-dbgsym", "-doc"].iter().any(|end| name.ends_with(end));
+            validate::apt_package(name).then(|| (group, technical, name.to_string(), summary.trim().to_string()))
+        })
+        .collect();
+    found.sort();
+    found.dedup_by(|a, b| a.2 == b.2);
+    found.into_iter().map(|(_, _, name, summary)| (name, summary)).collect()
+}
+
+/// Packages with the words of the search in their name, as (name, summary).
+pub fn search_packages(query: &str) -> Vec<(String, String)> {
+    let Some(patterns) = name_patterns(query) else {
+        return Vec::new();
+    };
+    let mut args = vec!["search", "--names-only"];
+    args.extend(patterns.iter().map(String::as_str));
+    rank_packages(&apt_cache(&args).unwrap_or_default(), query)
+}
+
+/// The first ones that are not already in the results as an app.
+pub fn without_shown(found: Vec<(String, String)>, shown: &std::collections::HashSet<String>) -> Vec<(String, String)> {
+    found.into_iter().filter(|(name, _)| !shown.contains(name)).take(MAX_PACKAGES).collect()
+}
+
+/// What apt knows of a package.
+#[derive(Debug, Default, PartialEq)]
+pub struct PackageInfo {
+    pub version: String,
+    pub homepage: String,
+    pub summary: String,
+    pub description: Vec<String>,
+    pub download: u64,
+    pub installed: u64,
+}
+
+fn parse_package(output: &str) -> PackageInfo {
+    let mut info = PackageInfo::default();
+    let mut in_description = false;
+    let mut paragraph = String::new();
+    // Only the first block: the version apt would install.
+    for line in output.lines().take_while(|line| !line.is_empty()) {
+        if let Some(text) = line.strip_prefix(' ') {
+            if !in_description {
+                continue;
+            }
+            let trimmed = text.trim();
+            let bullet = ["* ", "- ", "+ "].iter().find_map(|mark| trimmed.strip_prefix(mark)).filter(|_| text.starts_with(' ') || trimmed.starts_with("* "));
+            if trimmed == "." || bullet.is_some() {
+                info.description.push(std::mem::take(&mut paragraph));
+            }
+            if trimmed != "." {
+                if !paragraph.is_empty() {
+                    paragraph.push(' ');
+                }
+                match bullet {
+                    Some(item) => paragraph.push_str(&format!("• {}", item.trim())),
+                    None => paragraph.push_str(trimmed),
+                }
+            }
+            continue;
+        }
+        in_description = false;
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let value = value.trim();
+        match key {
+            "Version" => info.version = value.to_string(),
+            "Homepage" => info.homepage = value.to_string(),
+            "Size" => info.download = value.parse().unwrap_or(0),
+            "Installed-Size" => info.installed = value.parse::<u64>().unwrap_or(0) * 1024,
+            _ if key == "Description" || (key.starts_with("Description-") && key != "Description-md5") => {
+                info.summary = value.to_string();
+                in_description = true;
+            }
+            _ => {}
+        }
+    }
+    info.description.push(paragraph);
+    info.description.retain(|text| !text.is_empty());
+    info
+}
+
+pub fn package_info(package: &str) -> Option<PackageInfo> {
+    if !validate::apt_package(package) {
+        return None;
+    }
+    let info = parse_package(&apt_cache(&["show", "--no-all-versions", package])?);
+    (!info.version.is_empty()).then_some(info)
+}
+
+/// Reads a simulated removal: what goes besides `packages`, and whether apt
+/// warns that something the system needs is among it.
+fn parse_removal(output: &str, packages: &[String]) -> RemovalPlan {
+    let mut also: Vec<String> = parse_plan(output).removed.into_iter().map(|(name, _)| name).filter(|name| !packages.contains(name)).collect();
+    also.sort();
+    also.dedup();
+    RemovalPlan { also, essential: output.contains("essential packages will be removed") }
+}
+
+/// What removing these packages would do, without doing it. None when apt
+/// cannot tell. With the same solver the removal itself uses.
+pub fn removal_plan(packages: &[String]) -> Option<RemovalPlan> {
+    if packages.is_empty() || !packages.iter().all(|p| validate::apt_package(p)) {
+        return None;
+    }
+    let mut args = vec!["-s", "remove"];
+    args.extend(packages.iter().map(String::as_str));
+    system::output("apt-get", &args).map(|out| parse_removal(&out, packages))
+}
+
 /// Apps whose AppStream categories include `category` (e.g. "Graphics").
 pub fn in_category(category: &str) -> Vec<&'static AptApp> {
     index().values().filter(|app| app.categories.iter().any(|c| c == category)).collect()
@@ -599,6 +755,94 @@ mod tests {
         assert!(close("collision", "colision"));
         assert!(!close("collision", "colisiones"));
         assert!(!close("vlc", "gimp"));
+    }
+
+    #[test]
+    fn package_names_are_searched_as_they_are_written() {
+        assert_eq!(name_patterns("Soplos Icons"), Some(vec!["soplos".to_string(), "icons".to_string()]));
+        assert_eq!(name_patterns("g++"), Some(vec!["g[+][+]".to_string()]));
+        assert_eq!(name_patterns("python3.14"), Some(vec!["python3[.]14".to_string()]));
+        for none in ["", " ", "a", "добро", "foo;bar", "$(reboot)", ".*("] {
+            assert_eq!(name_patterns(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn the_exact_package_comes_first_then_the_ones_that_start_like_it() {
+        let found = "\
+tela-soplos-icons - Tela, in the Soplos colors
+soplos-icons-dev - Files for developers
+soplos-icons-extra - More icons - many
+soplos-icons - Soplos Icons
+soplos-icons - Soplos Icons
+";
+        let ranked = rank_packages(found, "Soplos Icons");
+        let names: Vec<&str> = ranked.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["soplos-icons", "soplos-icons-extra", "soplos-icons-dev", "tela-soplos-icons"]);
+        assert_eq!(ranked[1].1, "More icons - many");
+        let shown = ["soplos-icons".to_string()].into_iter().collect();
+        assert_eq!(without_shown(ranked, &shown)[0].0, "soplos-icons-extra");
+    }
+
+    #[test]
+    fn a_package_page_is_read_from_apt() {
+        let info = parse_package("\
+Package: demo
+Version: 1.0.1-3
+Installed-Size: 10
+Depends: a,
+ b
+Description-es: Un resumen
+ Primera línea
+ y la segunda.
+ .
+ Trae:
+  * uno que
+    sigue
+  * dos
+Description-md5: 123
+Homepage: https://example.org/x
+Size: 430068
+
+Package: demo
+Version: 0.9
+");
+        assert_eq!(info.version, "1.0.1-3");
+        assert_eq!(info.summary, "Un resumen");
+        assert_eq!(info.description, ["Primera línea y la segunda.", "Trae:", "• uno que sigue", "• dos"]);
+        assert_eq!((info.download, info.installed), (430068, 10240));
+        assert_eq!(info.homepage, "https://example.org/x");
+    }
+
+    #[test]
+    fn a_removal_says_what_else_goes_and_if_the_system_needs_it() {
+        let bash = "\
+WARNING: The following essential packages will be removed.
+This should NOT be done unless you know exactly what you are doing!
+  bash
+Remv soplos-debug [1.0.0-3]
+Remv bash [5.3-4+b1]
+";
+        let asked = ["bash".to_string()];
+        assert_eq!(parse_removal(bash, &asked), RemovalPlan { also: vec!["soplos-debug".into()], essential: true });
+        let icons = ["soplos-icons".to_string()];
+        assert_eq!(parse_removal("Remv soplos-icons [1.0.1-3]\n", &icons), RemovalPlan::default());
+        assert_eq!(removal_plan(&["--help".to_string()]), None);
+    }
+
+    // The next one only asks apt (simulation), but it needs Debian's lists.
+    #[test]
+    #[ignore = "needs the package lists of Soplos"]
+    fn finds_a_package_without_metadata() {
+        let start = Instant::now();
+        let found = search_packages("soplos-icons");
+        println!("{found:?} in {:?}", start.elapsed());
+        assert_eq!(found[0].0, "soplos-icons");
+        println!("{:?}", package_info("soplos-icons").unwrap());
+        for package in ["soplos-icons", "bash", "systemd-sysv", "libgtk-3-0t64"] {
+            let plan = removal_plan(&[package.to_string()]).unwrap();
+            println!("{package}: {} more, essential {}", plan.also.len(), plan.essential);
+        }
     }
 
     // `apt-get -s -o APT::Solver=internal dist-upgrade` on a Debian testing

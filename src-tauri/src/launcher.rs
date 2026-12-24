@@ -34,7 +34,7 @@ pub fn take_startup_updates() -> bool {
     std::mem::take(&mut *STARTUP_UPDATES.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn launch_app(name: String) -> Result<(), String> {
     if !APPS.contains(&name.as_str()) {
         return Err(format!("{name} is not an allowed app"));
@@ -96,6 +96,8 @@ fn launch_for(app_id: &str, source: &str, ref_id: &str) -> Option<Launch> {
         "flatpak" => Some(Launch::Command("flatpak", vec!["run".into(), ref_id.into()])),
         "snap" => Some(Launch::Command("snap", vec!["run".into(), ref_id.into()])),
         "firmware" => None,
+        // A package with no app entry: what it put in the menu itself.
+        "apt" if app_id.starts_with(crate::apt::PACKAGE_PREFIX) => package_desktops(ref_id).into_iter().next().map(Launch::Desktop),
         _ => {
             // The desktop files the catalog knows for the app, then its IDs.
             let mut names: Vec<String> = crate::apt::find(app_id, "").map(|a| a.desktop_ids.clone()).unwrap_or_default();
@@ -187,7 +189,7 @@ fn start(launch: Launch) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_url(url: String) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("only https links can be opened".into());

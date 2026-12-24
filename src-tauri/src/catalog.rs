@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::apt::{self, AptApp};
 use crate::flathub::{self, Hit};
-use crate::models::{AppCard, AppDetail, AptStatus, InstalledApp, PlanChange, Section, SourceOption, SourcesStatus, UpdateItem, UpdatesView};
+use crate::models::{AppCard, AppDetail, AptStatus, InstalledApp, Link, PlanChange, RemovalPlan, Section, SourceOption, SourcesStatus, UpdateItem, UpdatesView};
 use crate::{appimage, appimage_update, checker, desktop, flatpak, fwupd, odrs, settings, snap, system};
 
 /// Flathub category IDs and the matching AppStream main category.
@@ -126,6 +126,20 @@ fn card_from_apt(app: &AptApp, state: &InstalledState) -> AppCard {
         rating,
         reviews,
         categories: app.categories.clone(),
+    }
+}
+
+/// Card for a package that is no app: only its name and what it is.
+fn card_from_package(name: String, summary: String, state: &InstalledState) -> AppCard {
+    let installed = state.apt.contains_key(&name);
+    AppCard {
+        id: format!("{}{name}", apt::PACKAGE_PREFIX),
+        summary,
+        sources: vec!["apt".into()],
+        installed,
+        refs: vec![SourceOption { kind: "apt".into(), id: name.clone(), installed, ..Default::default() }],
+        name,
+        ..Default::default()
     }
 }
 
@@ -459,7 +473,7 @@ fn search(query: &str) -> Vec<AppCard> {
     }
     let state = installed_state();
     let folded = apt::fold(query);
-    let (flathub_hits, apt_hits, snap_hits) = std::thread::scope(|scope| {
+    let (flathub_hits, apt_hits, snap_hits, packages) = std::thread::scope(|scope| {
         // Flathub's web search only knows English names. `flatpak search`
         // reads the translated data on this machine, so it also finds
         // "colisión" (Collision) and the like.
@@ -501,7 +515,8 @@ fn search(query: &str) -> Vec<AppCard> {
         });
         let a = scope.spawn(|| apt::search(query));
         let s = scope.spawn(|| snap::search(query));
-        (f.join().unwrap_or_default(), a.join().unwrap_or_default(), s.join().unwrap_or_default())
+        let p = scope.spawn(|| apt::search_packages(query));
+        (f.join().unwrap_or_default(), a.join().unwrap_or_default(), s.join().unwrap_or_default(), p.join().unwrap_or_default())
     });
 
     let mut cards: Vec<AppCard> = Vec::new();
@@ -558,6 +573,9 @@ fn search(query: &str) -> Vec<AppCard> {
             4
         }
     });
+    // After the apps, the packages that are none (the page shows them apart).
+    let shown: HashSet<String> = cards.iter().flat_map(|c| &c.refs).filter(|r| r.kind == "apt").map(|r| r.id.clone()).collect();
+    cards.extend(apt::without_shown(packages, &shown).into_iter().map(|(name, summary)| card_from_package(name, summary, &state)));
     cards
 }
 
@@ -608,8 +626,41 @@ fn snap_detail(name: &str, state: &InstalledState) -> Option<AppDetail> {
     })
 }
 
+/// Page of a package that has no app entry, with what apt says of it.
+fn package_detail(name: &str, state: &InstalledState) -> Option<AppDetail> {
+    let info = apt::package_info(name)?;
+    let installed = state.apt.get(name);
+    let size = |bytes: u64| if bytes > 0 { system::format_size(bytes) } else { String::new() };
+    Some(AppDetail {
+        id: format!("{}{name}", apt::PACKAGE_PREFIX),
+        name: name.to_string(),
+        summary: info.summary,
+        description: info.description,
+        // Only secure addresses can be opened (launcher::open_url).
+        links: if info.homepage.starts_with("https://") { vec![Link { kind: "homepage".into(), url: info.homepage.clone() }] } else { Vec::new() },
+        homepage: info.homepage,
+        sources: vec![SourceOption {
+            kind: "apt".into(),
+            id: name.to_string(),
+            version: installed.map(|(version, _)| version.clone()).unwrap_or(info.version),
+            installed: installed.is_some(),
+            download_size: size(info.download),
+            // Not every package says it, but dpkg knows it once installed.
+            installed_size: size(installed.map(|(_, kib)| kib * 1024).filter(|bytes| *bytes > 0).unwrap_or(info.installed)),
+        }],
+        ..Default::default()
+    })
+}
+
 fn detail(id: &str) -> Option<AppDetail> {
     let state = installed_state();
+    if let Some(name) = id.strip_prefix(apt::PACKAGE_PREFIX) {
+        // An app after all, that was left out of a long list of results.
+        return match apt::app_for_package(name) {
+            Some(app) => detail(&app.id),
+            None => package_detail(name, &state),
+        };
+    }
     if let Some(name) = id.strip_prefix("snap:") {
         return snap_detail(name, &state);
     }
@@ -1008,6 +1059,12 @@ pub async fn search_apps(query: String) -> Vec<AppCard> {
 #[tauri::command]
 pub async fn get_app_detail(id: String) -> Option<AppDetail> {
     tauri::async_runtime::spawn_blocking(move || detail(&id)).await.ok().flatten()
+}
+
+/// What removing these packages would take with them; nothing is removed.
+#[tauri::command]
+pub async fn get_removal_plan(packages: Vec<String>) -> Option<RemovalPlan> {
+    tauri::async_runtime::spawn_blocking(move || apt::removal_plan(&packages)).await.ok().flatten()
 }
 
 #[tauri::command]

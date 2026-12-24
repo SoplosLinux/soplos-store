@@ -25,6 +25,7 @@
   import { createEventDispatcher, onDestroy } from "svelte";
   import { ChevronLeft, ChevronRight } from "lucide-svelte";
   import { _ } from "svelte-i18n";
+  import { onScreen } from "../lib/visible";
 
   // The hero of the Drivers page: a dark showcase with the brand color
   // glowing behind its official logo. It starts on your own graphics card,
@@ -41,6 +42,8 @@
   // does not stop for the pointer being anywhere else in the hero: the page is
   // reached by clicking a card that sits where the hero then appears.
   let hovering = false;
+  // Out of sight it does not move either.
+  let visible = false;
 
   const dispatch = createEventDispatcher<{ change: string }>();
   const INTERVAL_MS = 7000;
@@ -52,9 +55,12 @@
     if (next) dispatch("change", next.key);
   }
 
-  const timer = setInterval(() => {
-    if (!paused && !hovering && slides.length > 1) go(index + 1);
-  }, INTERVAL_MS);
+  let timer: ReturnType<typeof setInterval> | undefined;
+  $: run(visible && !paused && !hovering && slides.length > 1);
+  function run(moving: boolean) {
+    clearInterval(timer);
+    timer = moving ? setInterval(() => go(index + 1), INTERVAL_MS) : undefined;
+  }
   onDestroy(() => clearInterval(timer));
 
   $: badge = (status: string) =>
@@ -67,7 +73,7 @@
           : { key: "drivers.status.missing", cls: "bg-white/10 text-white/70" };
 </script>
 
-<div class="relative rounded border border-border overflow-hidden bg-[rgb(18_18_20)] grid" role="region" aria-label={$_("drivers.vendors.kicker")}>
+<div class="relative rounded border border-border overflow-hidden bg-[rgb(18_18_20)] grid" role="region" aria-label={$_("drivers.vendors.kicker")} use:onScreen={(seen) => (visible = seen)}>
   {#each slides as slide, i (slide.key)}
     {@const rgb = slide.color}
     {@const b = badge(slide.status)}

@@ -3536,10 +3536,11 @@ dependencies = [
 
 [[package]]
 name = "soplos-store"
-version = "3.0.0-6"
+version = "3.0.0-7"
 dependencies = [
  "base64 0.22.1",
  "flate2",
+ "gtk",
  "httpdate",
  "image",
  "jxl-oxide",

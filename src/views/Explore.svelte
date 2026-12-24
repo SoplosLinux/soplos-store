@@ -16,7 +16,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
-  import { api } from "../lib/api";
+  import { api, PACKAGE_PREFIX } from "../lib/api";
   import { settings } from "../lib/settings";
   import Carousel from "../components/Carousel.svelte";
   import AppTile from "../components/AppTile.svelte";
@@ -33,6 +33,10 @@
   let searchedFor = savedSearch.searchedFor;
   let results: AppCard[] = savedSearch.results;
   let searching = false;
+
+  // The packages that are no app (icon themes, tools...) go apart, below.
+  $: foundApps = results.filter((r) => !r.id.startsWith(PACKAGE_PREFIX));
+  $: foundPackages = results.filter((r) => r.id.startsWith(PACKAGE_PREFIX));
 
   $: savedSearch = { query, searchedFor, results };
 
@@ -75,11 +79,21 @@
   {:else if results.length === 0}
     <p class="text-[0.85rem] text-text-muted">{$_("explore.noResults", { values: { query: searchedFor } })}</p>
   {:else}
-    <div class="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3.5">
-      {#each results as app (app.id)}
-        <AppTile {app} onOpen={onOpenApp} />
-      {/each}
-    </div>
+    {#if foundApps.length}
+      <div class="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3.5">
+        {#each foundApps as app (app.id)}
+          <AppTile {app} onOpen={onOpenApp} />
+        {/each}
+      </div>
+    {/if}
+    {#if foundPackages.length}
+      <h2 class="text-[1rem] font-semibold text-text-bright mb-3 {foundApps.length ? 'mt-8' : ''}">{$_("explore.packages")}</h2>
+      <div class="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3.5">
+        {#each foundPackages as app (app.id)}
+          <AppTile {app} onOpen={onOpenApp} />
+        {/each}
+      </div>
+    {/if}
   {/if}
 {:else if !loaded}
   <p class="text-[0.85rem] text-text-muted">{$_("common.loading")}</p>

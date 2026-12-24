@@ -58,6 +58,12 @@
     "system": "For all users",
     "cancel": "Cancel"
   },
+  "removal": {
+    "title": "Uninstall {name}",
+    "also": "{count, plural, one {Another package needs it and will be removed too:} other {# more packages will be removed too:}}",
+    "essential": "{name} is part of the system, or something the system needs would go with it. It cannot be uninstalled from the Store.",
+    "confirm": "Uninstall all"
+  },
   "sources": {
     "apt": "APT",
     "flatpak": "Flatpak",
@@ -67,6 +73,7 @@
   },
   "explore": {
     "searchPlaceholder": "Search apps (Enter searches Debian, Flathub and Snap)",
+    "packages": "Packages",
     "results": "Results for \"{query}\"",
     "noResults": "No apps found for \"{query}\".",
     "unavailable": "The catalog could not be loaded. Check the network connection."

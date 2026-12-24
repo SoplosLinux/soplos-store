@@ -236,7 +236,7 @@ pub fn run() -> i32 {
 
 /// Starts the notifier from the window (e.g. after enabling automatic
 /// checks again); it exits by itself if one is already running.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn start_tray() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     std::process::Command::new(exe)

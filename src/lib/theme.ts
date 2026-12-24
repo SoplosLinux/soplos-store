@@ -1,13 +1,13 @@
 import { derived, get, writable } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 export type Theme = "light" | "dark";
 /** What the user chose: a theme, or "auto" to follow the desktop. */
 export type ThemeChoice = "auto" | Theme;
 
 const STORAGE_KEY = "soplos-store-theme-choice";
-// How often the desktop is asked again while the window follows it.
-const FOLLOW_EVERY_MS = 4000;
 
 function readStoredChoice(): ThemeChoice {
   try {
@@ -47,18 +47,25 @@ async function readSystemTheme() {
   }
 }
 
-let following: ReturnType<typeof setInterval> | null = null;
+let following = false;
 
-/** Starts following the desktop while the choice is "auto"; call once. */
+/**
+ * Starts following the desktop; call once. The desktop is asked now, when it
+ * says that its theme changed and when the window gets the focus again: never
+ * on a timer. GNOME, Plasma and Sway say it through the XDG portal, which
+ * Tauri listens to; Xfce through the name of the GTK theme (system_theme.rs).
+ */
 export function followSystemTheme() {
   if (following) return;
-  void readSystemTheme();
-  following = setInterval(() => {
+  following = true;
+  const follow = () => {
     if (get(themeChoice) === "auto") void readSystemTheme();
-  }, FOLLOW_EVERY_MS);
-  // A theme changed in the settings of the desktop is seen as soon as the
-  // window is looked at again.
-  window.addEventListener("focus", () => get(themeChoice) === "auto" && void readSystemTheme());
+  };
+  // Choosing "Automatic" in Settings asks again too.
+  themeChoice.subscribe(follow);
+  void getCurrentWindow().onThemeChanged(follow).catch(() => {});
+  void listen("desktop-theme-changed", follow).catch(() => {});
+  window.addEventListener("focus", follow);
 }
 
 /** The button of the sidebar: it chooses the other theme, and the choice stays. */

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { fade } from "svelte/transition";
   import { _ } from "svelte-i18n";
   import { ChevronLeft, ChevronRight, ExternalLink, Star } from "lucide-svelte";
@@ -39,9 +39,12 @@
   let detail: AppDetail | null = null;
   let loaded = false;
   let selected = 0;
-  let shots: (string | null)[] = [];
+  let shots: string[] = [];
   let shotIndex = 0;
   let lightbox = false;
+
+  let closed = false;
+  onDestroy(() => (closed = true));
 
   onMount(async () => {
     detail = await api.detail(id).catch(() => null);
@@ -52,14 +55,20 @@
       // one here before installing.
       const installedIndex = detail.sources.findIndex((s) => s.installed);
       selected = Math.max(installedIndex, 0);
-      shots = await Promise.all(detail.screenshots.map(resolveImage));
+      // One after another: the first is shown at once instead of waiting
+      // for all of them, and leaving the page stops the rest.
+      for (const url of detail.screenshots) {
+        if (closed) return;
+        const shot = await resolveImage(url);
+        if (shot) shots = [...shots, shot];
+      }
     }
   });
 
   $: source = detail?.sources[selected];
   $: categories = [...new Set((detail?.categories ?? []).map((c) => CATEGORY_IDS[c]).filter(Boolean))];
   $: maxStars = Math.max(1, ...(detail?.ratingStars ?? [0]));
-  $: shotCount = shots.filter(Boolean).length;
+  $: shotCount = shots.length;
 
   function go(step: number) {
     if (!shotCount) return;

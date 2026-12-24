@@ -11,9 +11,10 @@
   import Sidebar from "./components/Sidebar.svelte";
   import AboutDialog from "./components/AboutDialog.svelte";
   import JobBar from "./components/JobBar.svelte";
+  import RemoveDialog from "./components/RemoveDialog.svelte";
   import ScopeDialog from "./components/ScopeDialog.svelte";
   import Toast from "./components/Toast.svelte";
-  import { initJobs } from "./lib/jobs";
+  import { initJobs, jobFraction } from "./lib/jobs";
   import { followSystemTheme } from "./lib/theme";
   import Explore, { clearExploreCache } from "./views/Explore.svelte";
   import Categories from "./views/Categories.svelte";
@@ -227,7 +228,16 @@
 
     <JobBar />
     <div class="h-1.5 bg-surface-2 shrink-0 overflow-hidden">
-      {#if $busy > 0}
+      {#if $jobFraction !== null}
+        <div
+          class="h-full bg-primary transition-[width] duration-300"
+          style="width: {$jobFraction * 100}%"
+          role="progressbar"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow={Math.round($jobFraction * 100)}
+        ></div>
+      {:else if $busy > 0}
         <div class="h-full w-1/3 bg-primary progress-slide"></div>
       {/if}
     </div>
@@ -238,5 +248,6 @@
   <AboutDialog onClose={() => (aboutOpen = false)} />
 {/if}
 <ScopeDialog />
+<RemoveDialog />
 <Toast />
 </div>

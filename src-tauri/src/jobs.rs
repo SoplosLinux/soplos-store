@@ -1,12 +1,14 @@
 // Install, remove and update jobs. Each job is a short list of commands
-// run one after another; their output is sent to the window line by line
-// ("job-line") and the result at the end ("job-done"). Only one job runs
+// run one after another; their output is sent to the window in small groups
+// of lines ("job-lines") and the result at the end ("job-done"). Only one job runs
 // at a time, because apt cannot run twice at once.
 
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
@@ -39,10 +41,43 @@ pub struct JobRequest {
     pub file: Option<String>,
 }
 
+/// Lines are sent together, at most ten times a second: apt can write
+/// hundreds of them in one, and the window drew itself again for each.
+const SEND_EVERY: Duration = Duration::from_millis(100);
+
 #[derive(Serialize, Clone)]
-struct JobLine {
+struct JobLines {
     id: u64,
-    line: String,
+    lines: Vec<String>,
+}
+
+/// Where a job writes its lines.
+#[derive(Clone)]
+struct Output(Sender<String>);
+
+impl Output {
+    fn say(&self, line: impl Into<String>) {
+        let _ = self.0.send(line.into());
+    }
+}
+
+/// Groups the lines of a job until it has no more to say.
+fn collect(lines: Receiver<String>, mut send: impl FnMut(Vec<String>)) {
+    while let Ok(first) = lines.recv() {
+        let mut group = vec![first];
+        let until = Instant::now() + SEND_EVERY;
+        let ended = loop {
+            match lines.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(line) => group.push(line),
+                Err(RecvTimeoutError::Timeout) => break false,
+                Err(RecvTimeoutError::Disconnected) => break true,
+            }
+        };
+        send(group);
+        if ended {
+            break;
+        }
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -53,13 +88,21 @@ struct JobDone {
     cancelled: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn start_job(app: AppHandle, request: JobRequest) -> Result<u64, String> {
     let steps = plan(&request)?;
     let is_check = request.action == "check";
     let refreshes_lists = (request.source == "apt" && request.action == "refresh") || is_check;
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
+        let (sender, receiver) = channel();
+        let out = Output(sender);
+        let window = app.clone();
+        let collector = std::thread::spawn(move || {
+            collect(receiver, |lines| {
+                let _ = window.emit("job-lines", JobLines { id, lines });
+            })
+        });
         let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let mut success = true;
         let mut cancelled = false;
@@ -72,17 +115,15 @@ pub fn start_job(app: AppHandle, request: JobRequest) -> Result<u64, String> {
                 _ => (false, &step[..]),
             };
             if command[0] == "#echo" {
-                let _ = app.emit("job-line", JobLine { id, line: command[1].clone() });
+                out.say(&command[1]);
                 continue;
             }
             if command[0] == "#scan" {
-                total = scan_step(&app, id);
+                total = scan_step(&out);
                 continue;
             }
             if command[0] == "#appimage-update" {
-                let mut say = |line: String| {
-                    let _ = app.emit("job-line", JobLine { id, line });
-                };
+                let mut say = |line: String| out.say(line);
                 if let Err(error) = appimage_update::apply(&command[1], &mut say) {
                     say(error);
                     success = false;
@@ -90,14 +131,14 @@ pub fn start_job(app: AppHandle, request: JobRequest) -> Result<u64, String> {
                 }
                 continue;
             }
-            match run_step(&app, id, command) {
+            match run_step(&out, command) {
                 Ok(0) => {}
                 Ok(code) => {
                     // `timeout` ends with 124 when it stopped the command, or
                     // 137 when it had to kill it; say so, because the command
                     // itself writes nothing when it is cut off.
                     if command[0] == "timeout" && TIMED_OUT.contains(&code) {
-                        let _ = app.emit("job-line", JobLine { id, line: i18n::t("checklog.timedOut") });
+                        out.say(i18n::t("checklog.timedOut"));
                     }
                     if !tolerant {
                         success = false;
@@ -106,7 +147,7 @@ pub fn start_job(app: AppHandle, request: JobRequest) -> Result<u64, String> {
                     }
                 }
                 Err(error) => {
-                    let _ = app.emit("job-line", JobLine { id, line: error });
+                    out.say(error);
                     if !tolerant {
                         success = false;
                         break;
@@ -120,9 +161,11 @@ pub fn start_job(app: AppHandle, request: JobRequest) -> Result<u64, String> {
         }
         // Closing line of a check: the total, so the log ends on a result.
         if success && is_check {
-            let line = if total == 0 { i18n::t("checklog.doneNone") } else { i18n::t_n("checklog.doneSome", total) };
-            let _ = app.emit("job-line", JobLine { id, line });
+            out.say(if total == 0 { i18n::t("checklog.doneNone") } else { i18n::t_n("checklog.doneSome", total) });
         }
+        // Every line reaches the window before the result does.
+        drop(out);
+        let _ = collector.join();
         let _ = app.emit("job-done", JobDone { id, success, cancelled });
     });
     Ok(id)
@@ -174,6 +217,9 @@ fn flathub_step(scope: &str) -> Option<Vec<String>> {
 }
 
 /// Turns a request into the commands to run, refusing anything invalid.
+///
+/// Flatpak runs with `-y` and without `--noninteractive`: that option hides
+/// how far it is and also forbids the password dialog of the system.
 fn plan(request: &JobRequest) -> Result<Vec<Vec<String>>, String> {
     let ids = &request.ids;
     let file = request.file.clone().unwrap_or_default();
@@ -222,7 +268,7 @@ fn plan(request: &JobRequest) -> Result<Vec<Vec<String>>, String> {
         ("flatpak", "install") => {
             need_ids(validate::flatpak_id)?;
             let scope = scope_flag(request)?;
-            let mut install = strings(&["flatpak", "install", &scope, "-y", "--noninteractive", "flathub"]);
+            let mut install = strings(&["flatpak", "install", &scope, "-y", "flathub"]);
             install.extend(ids.iter().cloned());
             flathub_step(&scope).into_iter().chain(std::iter::once(install)).collect()
         }
@@ -233,7 +279,7 @@ fn plan(request: &JobRequest) -> Result<Vec<Vec<String>>, String> {
                 .map(|id| {
                     // Removed from whichever installation it is in.
                     let scope = installed.iter().find(|a| &a.id == id).map(|a| a.scope.as_str()).unwrap_or("user");
-                    strings(&["flatpak", "uninstall", &format!("--{scope}"), "-y", "--noninteractive", id])
+                    strings(&["flatpak", "uninstall", &format!("--{scope}"), "-y", id])
                 })
                 .collect()
         }
@@ -255,7 +301,7 @@ fn plan(request: &JobRequest) -> Result<Vec<Vec<String>>, String> {
                 .into_iter()
                 .filter(|(_, group)| !group.is_empty())
                 .map(|(flag, group)| {
-                    let mut update = strings(&["flatpak", "update", "-y", "--noninteractive"]);
+                    let mut update = strings(&["flatpak", "update", "-y"]);
                     if !flag.is_empty() {
                         update.push(flag.to_string());
                     }
@@ -268,12 +314,12 @@ fn plan(request: &JobRequest) -> Result<Vec<Vec<String>>, String> {
             let scope = scope_flag(request)?;
             let kind = if file.to_lowercase().ends_with(".flatpakref") { "--from" } else { "--bundle" };
             // Bundles take their runtime from Flathub.
-            let install = strings(&["flatpak", "install", &scope, "-y", "--noninteractive", kind, &file]);
+            let install = strings(&["flatpak", "install", &scope, "-y", kind, &file]);
             flathub_step(&scope).into_iter().chain(std::iter::once(install)).collect()
         }
         ("flatpak", "unused") => vec![
-            strings(&["flatpak", "uninstall", "--user", "--unused", "-y", "--noninteractive"]),
-            strings(&["flatpak", "uninstall", "--system", "--unused", "-y", "--noninteractive"]),
+            strings(&["flatpak", "uninstall", "--user", "--unused", "-y"]),
+            strings(&["flatpak", "uninstall", "--system", "--unused", "-y"]),
         ],
 
         ("snap", "install") => {
@@ -362,10 +408,8 @@ fn firmware_refresh(force: bool) -> Vec<String> {
 /// log gets a block per source (the updates it found, then the count and how
 /// long the source took to answer) and the result is stored for the page and
 /// the tray notifier. Returns how many updates there are.
-fn scan_step(app: &AppHandle, id: u64) -> usize {
-    let say = |line: String| {
-        let _ = app.emit("job-line", JobLine { id, line });
-    };
+fn scan_step(out: &Output) -> usize {
+    let say = |line: String| out.say(line);
     apt::invalidate_installed();
     let mut all = Vec::new();
     let (mut added, mut removed) = (Vec::new(), Vec::new());
@@ -390,7 +434,7 @@ fn scan_step(app: &AppHandle, id: u64) -> usize {
     total
 }
 
-fn run_step(app: &AppHandle, id: u64, command: &[String]) -> Result<i32, String> {
+fn run_step(out: &Output, command: &[String]) -> Result<i32, String> {
     let mut child = Command::new(&command[0])
         .args(&command[1..])
         // Output in the language of the app (when the system has its
@@ -403,14 +447,14 @@ fn run_step(app: &AppHandle, id: u64, command: &[String]) -> Result<i32, String>
         .map_err(|e| format!("{}: {e}", command[0]))?;
 
     let stderr = child.stderr.take();
-    let stderr_app = app.clone();
+    let stderr_out = out.clone();
     let stderr_reader = std::thread::spawn(move || {
         if let Some(stream) = stderr {
-            forward(&stderr_app, id, stream);
+            forward(&stderr_out, stream);
         }
     });
     if let Some(stream) = child.stdout.take() {
-        forward(app, id, stream);
+        forward(out, stream);
     }
     let _ = stderr_reader.join();
     let status = child.wait().map_err(|e| e.to_string())?;
@@ -419,7 +463,7 @@ fn run_step(app: &AppHandle, id: u64, command: &[String]) -> Result<i32, String>
 
 /// Sends a stream to the window line by line; apt and flatpak redraw
 /// their progress with carriage returns, so those split lines too.
-fn forward(app: &AppHandle, id: u64, stream: impl Read) {
+fn forward(out: &Output, stream: impl Read) {
     let mut reader = BufReader::new(stream);
     let mut buffer = Vec::new();
     loop {
@@ -429,10 +473,49 @@ fn forward(app: &AppHandle, id: u64, stream: impl Read) {
             Ok(_) => {
                 let text = String::from_utf8_lossy(&buffer);
                 if let Some(line) = text.split('\r').map(str::trim).filter(|l| !l.is_empty()).last() {
-                    let _ = app.emit("job-line", JobLine { id, line: line.to_string() });
+                    out.say(line);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    #[test]
+    fn lines_arrive_together_complete_and_in_order() {
+        let (sender, receiver) = channel();
+        let out = Output(sender);
+        let writer = std::thread::spawn(move || {
+            for n in 0..5000 {
+                out.say(n.to_string());
+            }
+        });
+        let mut groups = Vec::new();
+        collect(receiver, |lines| groups.push(lines));
+        writer.join().unwrap();
+        assert!(groups.len() < 50, "{} groups", groups.len());
+        let all: Vec<String> = groups.concat();
+        assert_eq!(all, (0..5000).map(|n| n.to_string()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_line_does_not_wait_for_the_next_one() {
+        let (sender, receiver) = channel();
+        let (seen, saw) = channel();
+        std::thread::spawn(move || collect(receiver, |lines| seen.send(lines).unwrap()));
+        sender.send("one".to_string()).unwrap();
+        assert_eq!(saw.recv_timeout(Duration::from_secs(2)).unwrap(), ["one"]);
+    }
+
+    #[test]
+    fn a_program_gives_its_lines_and_its_code() {
+        let (sender, receiver) = channel();
+        let command = strings(&["sh", "-c", "printf 'a 1%%\\ra 2%%\\nb\\n'; exit 3"]);
+        assert_eq!(run_step(&Output(sender), &command), Ok(3));
+        assert_eq!(receiver.iter().collect::<Vec<_>>(), ["a 2%", "b"]);
     }
 }
 
