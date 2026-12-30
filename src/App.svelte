@@ -12,6 +12,7 @@
   import AboutDialog from "./components/AboutDialog.svelte";
   import JobBar from "./components/JobBar.svelte";
   import RemoveDialog from "./components/RemoveDialog.svelte";
+  import ConffileDialog from "./components/ConffileDialog.svelte";
   import ScopeDialog from "./components/ScopeDialog.svelte";
   import Toast from "./components/Toast.svelte";
   import { initJobs, jobFraction } from "./lib/jobs";
@@ -249,5 +250,6 @@
 {/if}
 <ScopeDialog />
 <RemoveDialog />
+<ConffileDialog />
 <Toast />
 </div>

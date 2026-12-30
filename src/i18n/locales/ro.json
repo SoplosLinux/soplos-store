@@ -64,6 +64,18 @@
     "essential": "{name} face parte din sistem sau, odată cu el, ar fi eliminat ceva de care sistemul are nevoie. Nu poate fi dezinstalat din Store.",
     "confirm": "Dezinstalează tot"
   },
+  "conffile": {
+    "title": "Un fișier de configurare s-a modificat",
+    "text": "{file} a fost modificat pe acest calculator, iar această actualizare aduce o versiune nouă a lui. Pe care o folosești?",
+    "hint": "Nu se pierde nimic: dacă îl păstrezi pe al tău, versiunea nouă rămâne alături ca {file}.dpkg-dist; dacă o instalezi pe cea nouă, al tău se salvează ca {file}.dpkg-old.",
+    "showDiff": "Arată diferențele",
+    "hideDiff": "Ascunde diferențele",
+    "keep": "Păstrează-l pe al meu",
+    "install": "Instalează-l pe cel nou",
+    "diffLoading": "Se citesc diferențele…",
+    "diffSame": "Cele două versiuni sunt identice.",
+    "diffError": "Diferențele nu pot fi afișate."
+  },
   "sources": {
     "apt": "APT",
     "flatpak": "Flatpak",

@@ -64,6 +64,18 @@
     "essential": "{name} gehört zum System, oder mit ihm würde etwas entfernt, das das System braucht. Es kann nicht über den Store deinstalliert werden.",
     "confirm": "Alle deinstallieren"
   },
+  "conffile": {
+    "title": "Eine Konfigurationsdatei hat sich geändert",
+    "text": "{file} wurde auf diesem Computer geändert, und dieses Update bringt eine neue Version davon mit. Welche soll verwendet werden?",
+    "hint": "Es geht nichts verloren: Wird die eigene Version behalten, bleibt die neue daneben als {file}.dpkg-dist erhalten; wird die neue installiert, wird die eigene als {file}.dpkg-old gesichert.",
+    "showDiff": "Unterschiede anzeigen",
+    "hideDiff": "Unterschiede ausblenden",
+    "keep": "Meine behalten",
+    "install": "Die neue installieren",
+    "diffLoading": "Unterschiede werden gelesen…",
+    "diffSame": "Beide Versionen sind gleich.",
+    "diffError": "Die Unterschiede können nicht angezeigt werden."
+  },
   "sources": {
     "apt": "APT",
     "flatpak": "Flatpak",

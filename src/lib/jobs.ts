@@ -83,6 +83,36 @@ function addLines(progress: JobProgress, log: string[], lines: string[]): string
 /** Installed state changed by jobs in this session, by "<appId>:<source>". */
 export const overrides = writable<Record<string, boolean>>({});
 
+/** A question dpkg asks while installing: a configuration file the user changed and the package changes too. */
+export interface ConffileQuestion {
+  job: number;
+  /** Path of the file on this computer. */
+  file: string;
+}
+
+/** The questions waiting for the user, in the order dpkg asked them: ConffileDialog shows the first. */
+export const conffileQuestions = writable<ConffileQuestion[]>([]);
+
+// What apt writes (it is the same in every language) when dpkg is about to ask:
+//   pmconffile:/etc/adduser.conf:0.0000:'/etc/adduser.conf' '/etc/adduser.conf.dpkg-new' 1 1
+const CONFFILE = /pmconffile:(.+?):\d+(?:\.\d+)?:'(.*?)' '(.*?)'/;
+
+function askAboutConffiles(job: number, lines: string[]) {
+  for (const line of lines) {
+    const match = CONFFILE.exec(line);
+    if (match) conffileQuestions.update((list) => [...list, { job, file: match[1] }]);
+  }
+}
+
+/** Gives dpkg the answer of the user: keep the file of this computer, or install the new one. */
+export function answerConffile(question: ConffileQuestion, keep: boolean) {
+  conffileQuestions.update((list) => list.filter((q) => q !== question));
+  void invoke("answer_conffile", { job: question.job, keep }).catch(() => {});
+}
+
+/** What the new version of a configuration file changes, as `diff -u` prints it. */
+export const conffileDiff = (file: string) => invoke<string>("conffile_diff", { path: file });
+
 const waiting = new Map<number, (ok: boolean) => void>();
 // Output and results that arrive before start_job has returned the ID.
 const earlyLines = new Map<number, string[]>();
@@ -94,6 +124,8 @@ export async function initJobs() {
   if (listening) return;
   listening = true;
   await listen<{ id: number; lines: string[] }>("job-lines", ({ payload }) => {
+    // Before anything else: dpkg waits for the answer, also when the job is not in the list yet.
+    askAboutConffiles(payload.id, payload.lines);
     if (!get(jobs).some((j) => j.id === payload.id)) {
       earlyLines.set(payload.id, [...(earlyLines.get(payload.id) ?? []), ...payload.lines]);
       return;
@@ -104,6 +136,8 @@ export async function initJobs() {
 }
 
 function finish(done: JobDone) {
+  // A job that ended has nobody to answer to.
+  conffileQuestions.update((list) => list.filter((q) => q.job !== done.id));
   if (!get(jobs).some((j) => j.id === done.id)) {
     earlyDone.set(done.id, done);
     return;

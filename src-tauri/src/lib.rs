@@ -157,6 +157,8 @@ pub fn run() {
             launcher::take_startup_file,
             launcher::inspect_package,
             jobs::start_job,
+            jobs::answer_conffile,
+            jobs::conffile_diff,
             i18n::set_language,
             catalog::get_apt_status,
             catalog::reload_apt,

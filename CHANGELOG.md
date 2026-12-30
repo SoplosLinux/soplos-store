@@ -2,6 +2,16 @@
 
 All notable changes to Soplos Store are documented in this file.
 
+## [3.0.0-8] - 2026-12-30
+
+### Fixed
+
+- An update, an installation or an uninstallation from APT no longer stops when a package brings a new version of a configuration file that the user had changed (for example `/etc/adduser.conf`). dpkg asks what to do with it and the Store gave it no way to answer, so the whole operation failed with "end of file on standard input at conffile prompt".
+
+### Added
+
+- When dpkg asks about a configuration file, the Store shows the question: keep your file or install the new one, with a button to see the differences between the two. Whatever is chosen, nothing is lost: the other version is saved beside the file, as `.dpkg-dist` or `.dpkg-old`. Closing the question keeps your file. With several files, they are asked one by one.
+
 ## [3.0.0-7] - 2026-12-24
 
 ### Added

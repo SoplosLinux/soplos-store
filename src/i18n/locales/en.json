@@ -64,6 +64,18 @@
     "essential": "{name} is part of the system, or something the system needs would go with it. It cannot be uninstalled from the Store.",
     "confirm": "Uninstall all"
   },
+  "conffile": {
+    "title": "A configuration file has changed",
+    "text": "{file} was changed on this computer, and this update brings a new version of it. Which one do you want to use?",
+    "hint": "Nothing is lost: if you keep yours, the new version stays beside it as {file}.dpkg-dist; if you install the new one, yours is saved as {file}.dpkg-old.",
+    "showDiff": "Show differences",
+    "hideDiff": "Hide differences",
+    "keep": "Keep mine",
+    "install": "Install the new one",
+    "diffLoading": "Reading the differences…",
+    "diffSame": "The two versions are the same.",
+    "diffError": "The differences cannot be shown."
+  },
   "sources": {
     "apt": "APT",
     "flatpak": "Flatpak",

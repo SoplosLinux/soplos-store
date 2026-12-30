@@ -64,6 +64,18 @@
     "essential": "{name} forma parte del sistema, o al quitarlo se iría algo que el sistema necesita. No se puede desinstalar desde la Store.",
     "confirm": "Desinstalar todo"
   },
+  "conffile": {
+    "title": "Ha cambiado un archivo de configuración",
+    "text": "{file} se modificó en este equipo y esta actualización trae una versión nueva. ¿Cuál quieres usar?",
+    "hint": "No se pierde nada: si conservas el tuyo, la versión nueva queda a su lado como {file}.dpkg-dist; si instalas la nueva, el tuyo se guarda como {file}.dpkg-old.",
+    "showDiff": "Ver diferencias",
+    "hideDiff": "Ocultar diferencias",
+    "keep": "Conservar el mío",
+    "install": "Instalar el nuevo",
+    "diffLoading": "Leyendo las diferencias…",
+    "diffSame": "Las dos versiones son iguales.",
+    "diffError": "No se pueden mostrar las diferencias."
+  },
   "sources": {
     "apt": "APT",
     "flatpak": "Flatpak",

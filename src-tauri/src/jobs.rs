@@ -3,8 +3,8 @@
 // of lines ("job-lines") and the result at the end ("job-done"). Only one job runs
 // at a time, because apt cannot run twice at once.
 
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
@@ -25,6 +25,24 @@ const TIMED_OUT: [i32; 2] = [124, 137];
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// Standard input of the APT step of each running job. dpkg reads from it the
+/// answer to its question about a configuration file that the user changed and
+/// the package changes too; the window asks the user and `answer_conffile`
+/// writes the answer here. With no input at all (the old /dev/null) dpkg fails
+/// on that question and the whole update stops.
+static ANSWERS: Mutex<Vec<(u64, ChildStdin)>> = Mutex::new(Vec::new());
+
+/// The privileged actions in which dpkg can ask about a configuration file.
+const ASKING_ACTIONS: [&str; 5] = ["apt-install", "apt-remove", "apt-upgrade", "apt-install-file", "apt-autoremove"];
+
+/// Whether a step runs apt as root, so that the user can be asked. The other
+/// steps (Flatpak, firmware, drivers) keep a closed input: they have no status
+/// lines that say what is asked, and an unanswered question would stop them
+/// instead of making them fail.
+fn can_ask(command: &[String]) -> bool {
+    command.first().is_some_and(|program| program == "pkexec") && command.iter().any(|part| ASKING_ACTIONS.contains(&part.as_str()))
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,7 +149,7 @@ pub fn start_job(app: AppHandle, request: JobRequest) -> Result<u64, String> {
                 }
                 continue;
             }
-            match run_step(&out, command) {
+            match run_step(&out, command, can_ask(command).then_some(id)) {
                 Ok(0) => {}
                 Ok(code) => {
                     // `timeout` ends with 124 when it stopped the command, or
@@ -434,18 +452,25 @@ fn scan_step(out: &Output) -> usize {
     total
 }
 
-fn run_step(out: &Output, command: &[String]) -> Result<i32, String> {
+/// Runs one command and sends its output to the window; returns its exit code.
+///
+/// `asking` is the job when the user can answer what the command asks (see
+/// `can_ask`): its input stays open and is kept in `ANSWERS` until it ends.
+fn run_step(out: &Output, command: &[String], asking: Option<u64>) -> Result<i32, String> {
     let mut child = Command::new(&command[0])
         .args(&command[1..])
         // Output in the language of the app (when the system has its
         // translations), English otherwise.
         .env("LANGUAGE", format!("{}:en", i18n::current()))
-        .stdin(Stdio::null())
+        .stdin(if asking.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{}: {e}", command[0]))?;
 
+    if let (Some(job), Some(input)) = (asking, child.stdin.take()) {
+        ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).push((job, input));
+    }
     let stderr = child.stderr.take();
     let stderr_out = out.clone();
     let stderr_reader = std::thread::spawn(move || {
@@ -457,8 +482,63 @@ fn run_step(out: &Output, command: &[String]) -> Result<i32, String> {
         forward(out, stream);
     }
     let _ = stderr_reader.join();
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let waited = child.wait();
+    // The step is over: its input closes, whatever the way it ended.
+    if let Some(job) = asking {
+        ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != job);
+    }
+    let status = waited.map_err(|e| e.to_string())?;
     Ok(status.code().unwrap_or(1))
+}
+
+/// The answer of the user to the question dpkg asked about a configuration
+/// file: keep the one of this computer ("N") or install the new one ("Y").
+/// The questions arrive one at a time and in order, and so do the answers.
+#[tauri::command]
+pub fn answer_conffile(job: u64, keep: bool) -> Result<(), String> {
+    let mut answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((_, input)) = answers.iter_mut().find(|(id, _)| *id == job) else {
+        return Err("The update is not waiting for an answer".into());
+    };
+    input.write_all(if keep { b"N\n" } else { b"Y\n" }).and_then(|_| input.flush()).map_err(|e| e.to_string())
+}
+
+/// The new version dpkg left beside a configuration file, as long as the file is one of /etc.
+fn conffile_new_path(path: &str) -> Result<String, String> {
+    use std::path::{Component, Path};
+    let valid = path.starts_with("/etc/")
+        && !path.contains('\0')
+        && Path::new(path).components().all(|part| matches!(part, Component::RootDir | Component::Normal(_)));
+    if !valid {
+        return Err(format!("Not a configuration file: {path}"));
+    }
+    let new = format!("{path}.dpkg-new");
+    if Path::new(&new).is_file() {
+        Ok(new)
+    } else {
+        Err(format!("There is no new version beside {path}"))
+    }
+}
+
+/// What the new version of a configuration file changes (`diff -u`), for the
+/// window to show before the user decides. Empty when they do not differ.
+#[tauri::command(async)]
+pub fn conffile_diff(path: String) -> Result<String, String> {
+    const MAX: usize = 64 * 1024;
+    let new = conffile_new_path(&path)?;
+    let output = Command::new("diff").args(["-u", "--"]).arg(&path).arg(&new).env("LC_ALL", "C").output().map_err(|e| format!("diff: {e}"))?;
+    // diff ends with 0 when they are the same, 1 when they differ and 2 when it cannot read them.
+    match output.status.code() {
+        Some(0) | Some(1) => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            let mut end = text.len().min(MAX);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            Ok(text[..end].to_string())
+        }
+        _ => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+    }
 }
 
 /// Sends a stream to the window line by line; apt and flatpak redraw
@@ -514,8 +594,47 @@ mod output_tests {
     fn a_program_gives_its_lines_and_its_code() {
         let (sender, receiver) = channel();
         let command = strings(&["sh", "-c", "printf 'a 1%%\\ra 2%%\\nb\\n'; exit 3"]);
-        assert_eq!(run_step(&Output(sender), &command), Ok(3));
+        assert_eq!(run_step(&Output(sender), &command, None), Ok(3));
         assert_eq!(receiver.iter().collect::<Vec<_>>(), ["a 2%", "b"]);
+    }
+
+    #[test]
+    fn a_step_that_asks_gets_the_answer_of_the_user() {
+        let job = 987_654;
+        let (sender, receiver) = channel();
+        let command = strings(&["sh", "-c", "echo question; read answer; echo \"got $answer\""]);
+        let step = std::thread::spawn(move || run_step(&Output(sender), &command, Some(job)));
+        // The answer can only be given once the step is waiting for it.
+        while answer_conffile(job, true).is_err() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(step.join().unwrap(), Ok(0));
+        assert_eq!(receiver.iter().collect::<Vec<_>>(), ["question", "got N"]);
+        assert!(answer_conffile(job, true).is_err(), "the input closes with the step");
+    }
+
+    #[test]
+    fn a_step_that_does_not_ask_has_no_input() {
+        let (sender, receiver) = channel();
+        let command = strings(&["sh", "-c", "read answer || echo closed"]);
+        assert_eq!(run_step(&Output(sender), &command, None), Ok(0));
+        assert_eq!(receiver.iter().collect::<Vec<_>>(), ["closed"]);
+    }
+
+    #[test]
+    fn only_apt_steps_as_root_can_ask() {
+        assert!(can_ask(&strings(&["pkexec", "/usr/bin/soplos-store", "--privileged", "apt-upgrade", "nano"])));
+        assert!(can_ask(&strings(&["pkexec", "/usr/bin/soplos-store", "--privileged", "apt-install-file", "/tmp/a.deb"])));
+        assert!(!can_ask(&strings(&["pkexec", "/usr/bin/soplos-store", "--privileged", "nvidia-remove"])));
+        assert!(!can_ask(&strings(&["pkexec", "/usr/bin/soplos-store", "--privileged-refresh"])));
+        assert!(!can_ask(&strings(&["flatpak", "update", "-y", "apt-upgrade"])));
+    }
+
+    #[test]
+    fn only_configuration_files_of_etc_can_be_compared() {
+        assert!(conffile_new_path("/home/user/file").is_err());
+        assert!(conffile_new_path("/etc/../root/file").is_err());
+        assert!(conffile_new_path("/etc/definitely-not-a-real-conffile-of-soplos").is_err());
     }
 }
 
